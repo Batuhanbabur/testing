@@ -1,0 +1,204 @@
+// Worker-side view of the virtual ESP32-S3: pin registers in shared memory,
+// blocking sleep, serial buffering. Used by both language runtimes.
+import {
+  ADC_MAX, CTL, FRAME, F_IN_DIG, F_IN_MV, F_LEVEL, F_MODE, F_PWM_DUTY, F_PWM_FREQ, F_WAS_READ,
+  MODE_INPUT, MODE_OUTPUT, NEO, RGB_PIN, RX_BASE, RX_HEAD, RX_SIZE, RX_TAIL, pinCell,
+  type WorkerOut,
+} from './shared';
+
+export class HwError extends Error {}
+/** Thrown inside the program when the user pressed Stop. */
+export class Stopped extends Error {}
+
+const VALID = new Set<number>([...Array(22).keys(), ...Array.from({ length: 14 }, (_, i) => 35 + i)]);
+
+export class HW {
+  mem: Int32Array;
+  private buf = '';
+  private lastFlush = 0;
+  private timers = new Map<number, number>(); // pin -> time at which its tone stops
+  private ticks = 0;
+
+  constructor(sab: SharedArrayBuffer, private post: (m: WorkerOut) => void, private gen = 0) {
+    this.mem = new Int32Array(sab);
+  }
+
+  /** Terminating a worker that is parked in Atomics.wait is not reliable, so stopping is cooperative too. */
+  alive() {
+    if (Atomics.load(this.mem, CTL) !== this.gen) throw new Stopped();
+  }
+
+  now() {
+    return performance.now();
+  }
+
+  check(pin: number, what = 'GPIO') {
+    this.alive();
+    if (!Number.isInteger(pin) || !VALID.has(pin))
+      throw new HwError(`${what} ${pin} bu kartta yok (kullanılabilir: 0-21, 35-48)`);
+    return pin;
+  }
+
+  setMode(pin: number, mode: number) {
+    this.check(pin);
+    Atomics.store(this.mem, pinCell(pin, F_MODE), mode);
+    if (mode !== MODE_OUTPUT) {
+      Atomics.store(this.mem, pinCell(pin, F_PWM_FREQ), 0);
+      this.settle();
+    }
+  }
+
+  /**
+   * Wait until the circuit has been re-solved with the registers as they are now,
+   * so a read right after pinMode(INPUT_PULLUP) sees the pulled-up level.
+   */
+  settle() {
+    const f = Atomics.load(this.mem, FRAME);
+    if (f === 0) return; // nobody is solving (unit tests)
+    const deadline = this.now() + 100;
+    while (Atomics.load(this.mem, FRAME) < f + 2 && this.now() < deadline) {
+      Atomics.wait(this.mem, FRAME, Atomics.load(this.mem, FRAME), 20);
+      this.alive();
+    }
+  }
+
+  write(pin: number, level: number) {
+    this.check(pin);
+    Atomics.store(this.mem, pinCell(pin, F_PWM_FREQ), 0);
+    Atomics.store(this.mem, pinCell(pin, F_LEVEL), level ? 1 : 0);
+  }
+
+  level(pin: number) {
+    return Atomics.load(this.mem, pinCell(pin, F_LEVEL));
+  }
+
+  mode(pin: number) {
+    return Atomics.load(this.mem, pinCell(pin, F_MODE));
+  }
+
+  read(pin: number) {
+    this.check(pin);
+    if (this.mode(pin) === MODE_OUTPUT) return this.level(pin);
+    Atomics.store(this.mem, pinCell(pin, F_WAS_READ), 1);
+    return Atomics.load(this.mem, pinCell(pin, F_IN_DIG));
+  }
+
+  readMv(pin: number) {
+    this.check(pin);
+    if (pin < 1 || pin > 20)
+      throw new HwError(`GPIO ${pin} analog okuyamaz. ESP32-S3'te ADC pinleri GPIO 1-20.`);
+    Atomics.store(this.mem, pinCell(pin, F_WAS_READ), 1);
+    return Atomics.load(this.mem, pinCell(pin, F_IN_MV));
+  }
+
+  readAdc(pin: number) {
+    return Math.min(ADC_MAX, Math.round((this.readMv(pin) / 3300) * ADC_MAX));
+  }
+
+  /** duty is 0..65535 */
+  pwm(pin: number, freq: number, duty: number) {
+    this.check(pin);
+    Atomics.store(this.mem, pinCell(pin, F_MODE), MODE_OUTPUT);
+    Atomics.store(this.mem, pinCell(pin, F_PWM_DUTY), Math.max(0, Math.min(65535, Math.round(duty))));
+    Atomics.store(this.mem, pinCell(pin, F_PWM_FREQ), Math.max(1, Math.round(freq)));
+  }
+
+  pwmOff(pin: number) {
+    this.check(pin);
+    Atomics.store(this.mem, pinCell(pin, F_PWM_FREQ), 0);
+    Atomics.store(this.mem, pinCell(pin, F_LEVEL), 0);
+  }
+
+  pwmFreq(pin: number) {
+    return Atomics.load(this.mem, pinCell(pin, F_PWM_FREQ));
+  }
+
+  pwmDuty(pin: number) {
+    return Atomics.load(this.mem, pinCell(pin, F_PWM_DUTY));
+  }
+
+  release(pin: number) {
+    this.pwmOff(pin);
+    Atomics.store(this.mem, pinCell(pin, F_MODE), MODE_INPUT);
+  }
+
+  neo(pin: number, r: number, g: number, b: number) {
+    this.alive();
+    if (pin !== RGB_PIN) return; // only the onboard pixel is modelled
+    const c = (v: number) => Math.max(0, Math.min(255, v | 0));
+    Atomics.store(this.mem, NEO, (c(r) << 16) | (c(g) << 8) | c(b));
+  }
+
+  toneFor(pin: number, ms: number) {
+    this.timers.set(pin, this.now() + ms);
+  }
+
+  cancelTone(pin: number) {
+    this.timers.delete(pin);
+  }
+
+  private service() {
+    if (this.timers.size) {
+      const t = this.now();
+      for (const [pin, end] of this.timers) {
+        if (t >= end) {
+          this.timers.delete(pin);
+          this.pwmOff(pin);
+        }
+      }
+    }
+  }
+
+  sleep(ms: number) {
+    this.flush();
+    if (!(ms > 0)) {
+      this.service();
+      return;
+    }
+    const end = this.now() + ms;
+    for (;;) {
+      this.service();
+      let rem = end - this.now();
+      if (rem <= 0) return;
+      for (const t of this.timers.values()) rem = Math.min(rem, Math.max(1, t - this.now()));
+      if (Atomics.wait(this.mem, CTL, this.gen, rem) !== 'timed-out') this.alive();
+    }
+  }
+
+  /** Called from every loop iteration of the sketch. */
+  tick() {
+    if ((++this.ticks & 255) === 0) {
+      this.alive();
+      this.service();
+      if (this.buf && this.now() - this.lastFlush > 40) this.flush();
+    }
+  }
+
+  serialWrite(text: string) {
+    this.buf += text;
+    if (this.buf.length > 8192 || this.now() - this.lastFlush > 40) this.flush();
+  }
+
+  flush() {
+    if (this.buf && Atomics.load(this.mem, CTL) === this.gen) {
+      this.post({ type: 'serial', text: this.buf });
+      this.buf = '';
+    }
+    this.lastFlush = this.now();
+  }
+
+  rxAvailable() {
+    return Atomics.load(this.mem, RX_HEAD) - Atomics.load(this.mem, RX_TAIL);
+  }
+
+  rxPeek() {
+    if (this.rxAvailable() <= 0) return -1;
+    return Atomics.load(this.mem, RX_BASE + (Atomics.load(this.mem, RX_TAIL) % RX_SIZE));
+  }
+
+  rxRead() {
+    const v = this.rxPeek();
+    if (v >= 0) Atomics.add(this.mem, RX_TAIL, 1);
+    return v;
+  }
+}

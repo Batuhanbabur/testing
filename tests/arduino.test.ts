@@ -1,0 +1,177 @@
+import { describe, expect, it } from 'vitest';
+import { HW } from '../src/sim/hw';
+import { makeRuntime, requiredNames, runSketch, SketchError } from '../src/sim/arduino/runtime';
+import { transpile } from '../src/sim/arduino/transpile';
+import { F_LEVEL, F_MODE, F_PWM_DUTY, F_PWM_FREQ, F_IN_MV, F_IN_DIG, NEO, SAB_CELLS, pinCell } from '../src/sim/shared';
+
+function rig() {
+  const sab = new SharedArrayBuffer(SAB_CELLS * 4);
+  let out = '';
+  const hw = new HW(sab, (m) => {
+    if (m.type === 'serial') out += m.text;
+  });
+  return { hw, mem: new Int32Array(sab), out: () => (hw.flush(), out) };
+}
+
+function run(code: string, loops = 1, prep?: (mem: Int32Array) => void) {
+  const r = rig();
+  prep?.(r.mem);
+  runSketch(code, r.hw, loops);
+  return { ...r, text: r.out() };
+}
+
+describe('arduino runtime', () => {
+  it('provides every name the transpiler references', () => {
+    const rt = makeRuntime(rig().hw);
+    for (const n of requiredNames) expect(rt[n], n).not.toBeUndefined();
+  });
+
+  it('blinks', () => {
+    const { mem } = run(`
+      #define LED 4
+      void setup() { pinMode(LED, OUTPUT); }
+      void loop() { digitalWrite(LED, HIGH); delay(5); }`);
+    expect(mem[pinCell(4, F_MODE)]).toBe(1);
+    expect(mem[pinCell(4, F_LEVEL)]).toBe(1);
+  });
+
+  it('keeps C integer semantics', () => {
+    const { text } = run(`
+      int a = 7;
+      float f = 7;
+      void setup() {
+        Serial.begin(115200);
+        Serial.println(a / 2);
+        Serial.println(f / 2);
+        int b = 9.99;
+        Serial.println(b);
+        b += 0.6;
+        Serial.println(b);
+        b /= 2;
+        Serial.println(b);
+        Serial.println(3.14159, 3);
+        Serial.println(255, HEX);
+        char c = 'A';
+        Serial.print(c); Serial.println(c + 1);
+        bool on = !false;
+        Serial.println(on);
+        Serial.println((int)3.9 + int(2.9));
+        Serial.println(map(512, 0, 1023, 0, 255));
+        unsigned long t = millis();
+        Serial.println(t >= 0 ? "ok" : "bad");
+      }
+      void loop() {}`);
+    expect(text.split('\n').slice(0, 12)).toEqual(['3', '3.50', '9', '9', '4', '3.142', 'FF', 'A66', '1', '5', '127', 'ok']);
+  });
+
+  it('handles arrays, loops, switch, functions, statics, enums, strings', () => {
+    const { text } = run(`
+      const int pins[] = {4, 5, 6};
+      int grid[2][3] = {{1, 2, 3}, {4, 5, 6}};
+      enum Mode { IDLE, RUN = 5, DONE };
+      Mode mode = RUN;
+      int counter() { static int n = 0; n++; return n; }
+      float half(int x) { return x / 2.0; }
+      String describe(int v);
+      void setup() {
+        int n = sizeof(pins) / sizeof(pins[0]);
+        int sum = 0;
+        for (int i = 0; i < n; i++) sum += pins[i];
+        Serial.println(sum);
+        Serial.println(grid[1][2]);
+        counter(); counter();
+        Serial.println(counter());
+        Serial.println(half(5));
+        Serial.println(DONE);
+        switch (mode) { case IDLE: Serial.println("idle"); break; case RUN: Serial.println("run"); default: Serial.println("fall"); }
+        String s = "Deger: ";
+        s += 42;
+        s = s + " / " + 1.5;
+        Serial.println(s);
+        Serial.println(s.length());
+        Serial.println(describe(3));
+        int i = 0;
+        while (true) { if (++i >= 3) break; }
+        do { i--; } while (i > 0);
+        Serial.println(i);
+        Serial.printf("%d-%05.1f-%s\\n", 7, 2.5, "x");
+      }
+      void loop() {}
+      String describe(int v) { return v > 2 ? String("buyuk") : String("kucuk"); }`);
+    expect(text.trim().split('\n')).toEqual(['15', '6', '3', '2.50', '6', 'run', 'fall', 'Deger: 42 / 1.50', '16', 'buyuk', '0', '7-002.5-x']);
+  });
+
+  it('drives PWM, servo and the onboard RGB LED', () => {
+    const { mem } = run(`
+      #include <ESP32Servo.h>
+      Servo s;
+      void setup() {
+        analogWrite(5, 128);
+        s.attach(6);
+        s.write(90);
+        ledcAttach(7, 5000, 10);
+        ledcWrite(7, 1023);
+        rgbLedWrite(RGB_BUILTIN, 255, 0, 16);
+        tone(8, 440);
+      }
+      void loop() {}`);
+    expect(mem[pinCell(5, F_PWM_FREQ)]).toBe(1000);
+    expect(mem[pinCell(5, F_PWM_DUTY)]).toBeCloseTo(32896, -2);
+    expect(mem[pinCell(6, F_PWM_FREQ)]).toBe(50);
+    expect(mem[pinCell(6, F_PWM_DUTY)]).toBe(Math.round((1500 / 20000) * 65535));
+    expect(mem[pinCell(7, F_PWM_DUTY)]).toBe(65535);
+    expect(mem[NEO]).toBe(0xff0010);
+    expect(mem[pinCell(8, F_PWM_FREQ)]).toBe(440);
+  });
+
+  it('reads inputs written by the circuit', () => {
+    const { text } = run(
+      `void setup() { pinMode(4, INPUT_PULLUP); Serial.println(digitalRead(4)); Serial.println(analogRead(A0)); }
+       void loop() {}`,
+      1,
+      (mem) => {
+        mem[pinCell(4, F_IN_DIG)] = 1;
+        mem[pinCell(1, F_IN_MV)] = 1650;
+      },
+    );
+    expect(text.trim().split('\n')).toEqual(['1', '2048']);
+  });
+
+  it('reports compile errors with a line', () => {
+    const bad = (code: string) => {
+      try {
+        run(code);
+      } catch (e) {
+        return e as SketchError;
+      }
+      throw new Error('no error');
+    };
+    expect(bad('void setup() {\n  int x = 5\n}\nvoid loop() {}').line).toBe(3);
+    expect(bad('void setup() {\n  foo(1);\n}\nvoid loop() {}').message).toMatch(/foo/);
+    expect(bad('void setup() {}').message).toMatch(/loop/);
+    expect(bad('int *p;\nvoid setup() {}\nvoid loop() {}').message).toMatch(/pointer/);
+  });
+
+  it('reports runtime errors with the sketch line', () => {
+    try {
+      run('int a[3];\nvoid setup() {\n  int i = 5;\n\n  a[i] = 1;\n}\nvoid loop() {}');
+      throw new Error('no error');
+    } catch (e) {
+      expect((e as SketchError).message).toMatch(/Dizi/);
+      expect((e as SketchError).line).toBe(5);
+    }
+    try {
+      run('void setup() {\n  pinMode(25, OUTPUT);\n}\nvoid loop() {}');
+      throw new Error('no error');
+    } catch (e) {
+      expect((e as SketchError).line).toBe(2);
+    }
+  });
+
+  it('keeps generated lines aligned with source lines', () => {
+    const src = 'int x;\n\nvoid setup() {\n  x = 1;\n\n  if (x) {\n    x = 2;\n  }\n}\nvoid loop() {}';
+    const js = transpile(src).split('\n');
+    expect(js[3]).toContain('x = 1');
+    expect(js[6]).toContain('x = 2');
+  });
+});

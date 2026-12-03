@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ESP32-S3 Tezgâhı</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='6' y='6' width='20' height='20' rx='3' fill='%23f2b233'/%3E%3Cpath d='M10 2v4M16 2v4M22 2v4M10 26v4M16 26v4M22 26v4M2 10h4M2 16h4M2 22h4M26 10h4M26 16h4M26 22h4' stroke='%23f2b233' stroke-width='2'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="bar">
+        <div class="brand">
+          <svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true">
+            <rect x="7" y="7" width="18" height="18" rx="3" fill="currentColor" />
+            <path d="M11 2v5M16 2v5M21 2v5M11 25v5M16 25v5M21 25v5M2 11h5M2 16h5M2 21h5M25 11h5M25 16h5M25 21h5" stroke="currentColor" stroke-width="2" />
+          </svg>
+          <span><b>ESP32-S3</b> Tezgâhı</span>
+        </div>
+        <label class="field">
+          <span>Örnek</span>
+          <select id="examples"></select>
+        </label>
+        <div class="spacer"></div>
+        <div class="seg" id="lang" role="group" aria-label="Programlama dili">
+          <button type="button" data-lang="arduino">Arduino C++</button>
+          <button type="button" data-lang="micropython">MicroPython</button>
+        </div>
+        <button type="button" id="run" class="primary"></button>
+      </header>
+
+      <aside class="palette">
+        <h2>Parçalar</h2>
+        <div id="palette"></div>
+        <div class="help">
+          <p><b>Parça ekle:</b> listeden tıkla, tezgâhta sürükle.</p>
+          <p><b>Kablo çek:</b> bir pine tıkla, sonra diğer pine tıkla.</p>
+          <p><b>Tak:</b> bacağı bir breadboard deliğinin ya da başka bir pinin üstüne bırak; yeşil halka bağlantıyı gösterir.</p>
+          <p><kbd>R</kbd> döndür · <kbd>Del</kbd> sil · <kbd>Esc</kbd> vazgeç</p>
+        </div>
+      </aside>
+
+      <main class="bench">
+        <svg id="canvas"></svg>
+        <div id="tooltip" hidden></div>
+        <div id="inspector" hidden></div>
+        <div class="tools">
+          <button type="button" id="undo" title="Geri al (Ctrl+Z)">↶</button>
+          <button type="button" id="redo" title="Yinele (Ctrl+Y)">↷</button>
+          <span class="sep"></span>
+          <button type="button" id="zoom-out" title="Uzaklaş">−</button>
+          <button type="button" id="zoom-in" title="Yakınlaş">+</button>
+          <button type="button" id="fit" title="Devreyi ekrana sığdır">Sığdır</button>
+          <span class="sep"></span>
+          <button type="button" id="sound" title="Buzzer sesi">Ses açık</button>
+        </div>
+        <div id="status"></div>
+      </main>
+
+      <section class="side">
+        <div class="pane-head">
+          <span id="code-title">Kod</span>
+          <span class="hint">Ctrl+Enter ile çalıştır</span>
+        </div>
+        <div id="code"></div>
+        <div class="pane-head">
+          <span>Seri monitör</span>
+          <button type="button" id="serial-clear" class="link">Temizle</button>
+        </div>
+        <pre id="serial" aria-live="off"></pre>
+        <form id="serial-form">
+          <input id="serial-input" type="text" placeholder="Karta gönder…" autocomplete="off" />
+          <button type="submit">Gönder</button>
+        </form>
+      </section>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
