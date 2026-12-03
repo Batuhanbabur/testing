@@ -14,6 +14,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const STORE = 'esp32s3-tezgah/v1';
 
 interface Saved {
+  top?: boolean;
   circuit: Circuit;
   code: Record<Lang, string>;
   lang: Lang;
@@ -160,7 +161,9 @@ exampleSel.addEventListener('change', () => {
 
 // ------------------------------------------------------------ palette
 const palette = $('palette');
-for (const group of PALETTE) {
+function buildPalette() {
+  palette.textContent = '';
+  for (const group of PALETTE) {
   palette.appendChild(Object.assign(document.createElement('h3'), { textContent: group.title }));
   for (const type of group.types) {
     const def = PARTS[type];
@@ -177,6 +180,8 @@ for (const group of PALETTE) {
     palette.appendChild(btn);
   }
 }
+}
+buildPalette();
 
 function markCustom() {
   state.example = '';
@@ -256,6 +261,16 @@ $('redo').addEventListener('click', () => editor.redo());
 $('zoom-in').addEventListener('click', () => editor.zoomBy(1.25));
 $('zoom-out').addEventListener('click', () => editor.zoomBy(0.8));
 $('fit').addEventListener('click', () => editor.fit());
+const viewBtn = $('view');
+function setTopView(on: boolean) {
+  editor.setTopView(on);
+  state.top = on;
+  viewBtn.textContent = on ? 'İzometrik' : 'Kuşbakışı';
+  viewBtn.title = on ? 'İzometrik görünüme dön (V)' : 'Yukarıdan bak: yazılar ve pinler daha okunaklı (V)';
+  buildPalette();
+  save();
+}
+viewBtn.addEventListener('click', () => setTopView(!editor.topView));
 const soundBtn = $('sound');
 soundBtn.addEventListener('click', () => {
   buzzers.muted = !buzzers.muted;
@@ -273,7 +288,8 @@ window.addEventListener('keydown', (e) => {
     markCustom();
   } else if (e.key === 'r' || e.key === 'R') {
     if (!mod) editor.rotateSelection();
-  } else if (e.key === 'Escape') editor.cancelWire();
+  } else if ((e.key === 'v' || e.key === 'V') && !mod) setTopView(!editor.topView);
+  else if (e.key === 'Escape') editor.cancelWire();
   else if (mod && e.key.toLowerCase() === 'z') (e.shiftKey ? editor.redo() : editor.undo());
   else if (mod && e.key.toLowerCase() === 'y') editor.redo();
   else if (mod && e.key === 'Enter') run();
@@ -332,6 +348,7 @@ function frame(now: number) {
 
 // ------------------------------------------------------------ boot
 editor.load(state.circuit);
+setTopView(!!state.top);
 setLang(state.lang);
 renderRun('idle');
 renderInspector();

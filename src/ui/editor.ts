@@ -5,7 +5,7 @@ import {
   P, WIRE_COLORS, cloneCircuit, newId, snap, toWorld,
   type Circuit, type Part, type Rot, type Term, type Wire,
 } from '../circuit/model';
-import { Iso, PLANE, proj, rotate, unproj } from '../circuit/iso';
+import { Iso, ex, ey, isTop, planeMatrix, proj, rotate, setTop, unproj } from '../circuit/iso';
 import { PARTS, depthOf, screenBounds } from '../circuit/library';
 import type { Live, PinDef } from '../circuit/parts';
 
@@ -70,7 +70,7 @@ export class Editor {
         <filter id="soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="3.5"/></filter>
       </defs>
       <g class="world">
-        <g transform="${PLANE}"><rect class="mat" x="-6000" y="-6000" width="12000" height="12000" fill="url(#grid5)"/></g>
+        <g class="mat-plane" transform="${planeMatrix()}"><rect class="mat" x="-6000" y="-6000" width="12000" height="12000" fill="url(#grid5)"/></g>
         <g class="parts"></g><g class="wires"></g>
         <g class="overlay">
           <g class="junctions"></g>
@@ -264,6 +264,21 @@ export class Editor {
     this.applyView();
   }
 
+  get topView() {
+    return isTop();
+  }
+
+  /** Switch between the isometric view and looking straight down. */
+  setTopView(on: boolean) {
+    if (on === isTop()) return;
+    this.cancelWire();
+    setTop(on);
+    this.svg.querySelector('.mat-plane')!.setAttribute('transform', planeMatrix());
+    this.rebuild();
+    this.drawJunctions();
+    this.fit();
+  }
+
   zoomBy(f: number) {
     const r = this.svg.getBoundingClientRect();
     this.zoomAt(r.left + r.width / 2, r.top + r.height / 2, f);
@@ -350,7 +365,8 @@ export class Editor {
 
   /** Jumper wires leave their pins going up (and away from the part), then arc over to the other end. */
   private wireCurve(a: [number, number], b: [number, number], da: [number, number] = [0, 0], db: [number, number] = [0, 0]) {
-    const lift = Math.min(64, 16 + Math.hypot(b[0] - a[0], b[1] - a[1]) * 0.28);
+    // seen from above there is no "up", so wires only bow gently
+    const lift = isTop() ? Math.min(30, Math.hypot(b[0] - a[0], b[1] - a[1]) * 0.16) : Math.min(64, 16 + Math.hypot(b[0] - a[0], b[1] - a[1]) * 0.28);
     const side = Math.min(26, lift * 0.6);
     return [a, [a[0] + da[0] * side, a[1] + da[1] * side * 0.6 - lift], [b[0] + db[0] * side, b[1] + db[1] * side * 0.6 - lift], b] as [number, number][];
   }
@@ -405,7 +421,7 @@ export class Editor {
         else if (other !== part.id && other !== '*') {
           seen.set(key, '*');
           const [sx, sy] = proj(x, y, 0);
-          html += `<ellipse cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" rx="4.2" ry="2.4"/>`;
+          html += `<ellipse cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" rx="${ex(3.4).toFixed(1)}" ry="${ey(3.4).toFixed(1)}"/>`;
         }
       }
     }

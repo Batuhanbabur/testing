@@ -1,5 +1,5 @@
 // Part library, modules: actuators, displays and sensors.
-import { Iso } from './iso';
+import { Iso, ex, ey } from './iso';
 import { P, type Part } from './model';
 import {
   DEV_DHT, DEV_ECHO, DEV_I2C, LED_COLORS, at, brightness, contacts, glow, ledOptions, peek, powered, rt, set, shift,
@@ -225,7 +225,7 @@ export const moduleParts: PartDef[] = [
       iso.cyl(6, -30, 1.6, 31, 38, '#8d9399');
       const [cx, cy] = iso.pt(6, -30, 38);
       iso.raw(
-        `<ellipse cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" rx="17" ry="9.8" fill="#f2b233" fill-opacity="0.18" stroke="#f2b233" stroke-opacity="0.5" stroke-width="0.8"/>` +
+        `<ellipse cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" rx="${ex(14).toFixed(1)}" ry="${ey(14).toFixed(1)}" fill="#f2b233" fill-opacity="0.18" stroke="#f2b233" stroke-opacity="0.5" stroke-width="0.8"/>` +
           `<line data-role="blade" x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="#f2b233" stroke-width="4" stroke-linecap="round"/>`,
         6, -30, 38, { bias: 1 },
       );
@@ -667,7 +667,7 @@ export const moduleParts: PartDef[] = [
       iso.raw(
         `<g data-role="stick" data-act="stick" style="cursor:grab">
            <line data-role="shaft" x1="${bx.toFixed(1)}" y1="${by.toFixed(1)}" x2="${tx.toFixed(1)}" y2="${ty.toFixed(1)}" stroke="#3a3e44" stroke-width="7" stroke-linecap="round"/>
-           <g data-role="cap"><ellipse cx="${tx.toFixed(1)}" cy="${(ty + 3).toFixed(1)}" rx="15" ry="9" fill="#17191c"/><ellipse cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" rx="15" ry="9" fill="#33373d" stroke="#0c0d0f" stroke-width="0.6"/><ellipse cx="${tx.toFixed(1)}" cy="${(ty - 1).toFixed(1)}" rx="8" ry="4.6" fill="#3f444b"/></g>
+           <g data-role="cap"><ellipse cx="${tx.toFixed(1)}" cy="${(ty + 3).toFixed(1)}" rx="${ex(12).toFixed(1)}" ry="${ey(12).toFixed(1)}" fill="#17191c"/><ellipse cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" rx="${ex(12).toFixed(1)}" ry="${ey(12).toFixed(1)}" fill="#33373d" stroke="#0c0d0f" stroke-width="0.6"/><ellipse cx="${tx.toFixed(1)}" cy="${(ty - 1).toFixed(1)}" rx="${ex(6.5).toFixed(1)}" ry="${ey(6.5).toFixed(1)}" fill="#3f444b"/></g>
          </g>`,
         24, -40, 14, { bias: 1 },
       );

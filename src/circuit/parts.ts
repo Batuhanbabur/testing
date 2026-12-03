@@ -182,10 +182,10 @@ function espSvg(part: Part): string {
   iso.box(-26, -9, 270, ROW_GAP + 9, 3, 6, '#1a1e23', { base: true });
   iso.plane(
     6,
-    `<path d="M-22 34 h10 v10 h-8 v10 h8 v10 h-8 v10 h10" fill="none" stroke="#c9a23c" stroke-width="2"/>
+    `<path d="M-22 30 h10 v10 h-8 v10 h8 v10 h-8 v10 h10" fill="none" stroke="#c9a23c" stroke-width="2"/>
      ${labels(TOP, 9, 'end')}${labels(BOTTOM, ROW_GAP - 15, 'start')}
      ${small(112, 39.5, 'BOOT', 'start')}${small(112, 69.5, 'RST', 'start')}${small(190, 45, 'RGB 48')}${small(214, 48, 'PWR')}
-     ${small(244, 35, 'UART', 'end')}${small(244, 73, 'USB', 'end')}`,
+     ${small(244, 30, 'UART', 'end')}${small(244, 65, 'USB', 'end')}`,
     [0, 0],
     { base: true, bias: 1 },
   );
@@ -195,14 +195,14 @@ function espSvg(part: Part): string {
   iso.box(-6, ROW_GAP - 5.5, 258, ROW_GAP + 5.5, 6, HEADER_Z, '#15171a');
   iso.plane(HEADER_Z, contacts(ESP_PINS.slice(22)), [126, ROW_GAP]);
   // radio module
-  iso.box(-10, 26, 72, 82, 6, 7.5, '#22262b');
-  iso.box(-4, 31, 66, 77, 7.5, 13, '#bfc5cc');
+  iso.box(-10, 24, 72, 76, 6, 7.5, '#22262b');
+  iso.box(-4, 28, 66, 72, 7.5, 13, '#bfc5cc');
   iso.plane(
     13,
-    `<rect x="0" y="35" width="62" height="38" rx="1.5" fill="none" stroke="#99a0a8" stroke-width="0.7"/>
-     <text x="31" y="54" text-anchor="middle" font-size="7.5" font-weight="700" fill="#3c434b">ESP32-S3</text>
-     <text x="31" y="64" text-anchor="middle" font-size="5.5" fill="#59616a">WROOM-1</text>`,
-    [31, 54],
+    `<rect x="0" y="32" width="62" height="36" rx="1.5" fill="none" stroke="#99a0a8" stroke-width="0.7"/>
+     <text x="31" y="50" text-anchor="middle" font-size="7.5" font-weight="700" fill="#3c434b">ESP32-S3</text>
+     <text x="31" y="60" text-anchor="middle" font-size="5.5" fill="#59616a">WROOM-1</text>`,
+    [31, 50],
   );
   // buttons, USB bridge, LEDs, connectors
   for (const y of [37.5, 67.5]) {
@@ -215,8 +215,8 @@ function espSvg(part: Part): string {
   iso.box(185, 49, 195, 59, 6, 8.5, '#eceff2');
   iso.disc(190, 54, 3.3, 8.5, '#30343a', { attrs: 'data-role="neo"' });
   iso.box(212, 52, 216, 56, 6, 7.5, '#ff5a4f');
-  iso.box(248, 24, 276, 42, 6, 13.5, '#c5cad0');
-  iso.box(248, 66, 276, 84, 6, 13.5, '#c5cad0');
+  iso.box(248, 19, 276, 37, 6, 13.5, '#c5cad0');
+  iso.box(248, 54, 276, 72, 6, 13.5, '#c5cad0');
   return iso.out();
 }
 

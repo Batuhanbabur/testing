@@ -40,6 +40,8 @@ Cross-Origin-Embedder-Policy: require-corp
   Breadboard'u taşıyınca üstüne takılı parçalar da onunla gelir.
 - **Etkileşim:** butona bas, potansiyometreyi çevir, joystick çubuğunu sürükle, anahtara ya da PIR kubbesine tıkla.
   Sensör değerleri (sıcaklık, nem, mesafe, ışık) parçayı seçince çıkan panelden ayarlanır.
+- **Görünüm:** araç çubuğundaki *Kuşbakışı* düğmesi (ya da `V`) izometrik görünümle tam tepeden görünüm arasında geçer.
+  Tepeden bakınca pin etiketleri ve breadboard delikleri daha rahat okunur.
 - Boş alanı sürükleyerek kaydır, fare tekerleğiyle yakınlaş.
 - Devre ve kod tarayıcıda (localStorage) saklanır.
 

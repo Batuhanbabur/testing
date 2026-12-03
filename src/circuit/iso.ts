@@ -10,12 +10,24 @@ import type { Rot } from './model';
 export const KX = 0.866; // cos 30°
 export const KY = 0.5; // sin 30°
 
+// The same drawing code serves two views: isometric, and straight down from
+// above ("kuşbakışı"), where heights collapse and every label faces the viewer.
+let top = false;
+export const isTop = () => top;
+export function setTop(v: boolean) {
+  top = v;
+}
+/** radii of the ellipse a horizontal circle of radius r projects to */
+export const ex = (r: number) => (top ? r : r * 1.2247);
+export const ey = (r: number) => (top ? r : r * 0.7071);
+
 export function proj(x: number, y: number, z = 0): [number, number] {
-  return [(x - y) * KX, (x + y) * KY - z];
+  return top ? [x, y] : [(x - y) * KX, (x + y) * KY - z];
 }
 
 /** Screen point -> tabletop point, assuming it lies at height z. */
 export function unproj(sx: number, sy: number, z = 0): [number, number] {
+  if (top) return [sx, sy];
   const a = sx / KX;
   const b = (sy + z) / KY;
   return [(a + b) / 2, (b - a) / 2];
@@ -70,7 +82,8 @@ export class Iso {
 
   private depth(x: number, y: number, z: number) {
     const [rx, ry] = rotate(this.rot, x, y);
-    return rx + ry + z * 0.02;
+    // from above, whatever is higher simply covers what is lower
+    return top ? z + (rx + ry) * 1e-4 : rx + ry + z * 0.02;
   }
 
   private push(key: number, svg: string, o?: Opts) {
@@ -103,9 +116,9 @@ export class Iso {
     const right = `${p(X1, Y0, z1)} ${p(X1, Y1, z1)} ${p(X1, Y1, z0)} ${p(X1, Y0, z0)}`;
     const svg =
       `<g ${o?.attrs ?? ''} stroke="${edge}" stroke-width="0.6" stroke-linejoin="round">` +
-      (z1 > z0 ? `<polygon points="${left}" fill="${shade(color, 0.78)}"/><polygon points="${right}" fill="${shade(color, 0.6)}"/>` : '') +
+      (z1 > z0 && !top ? `<polygon points="${left}" fill="${shade(color, 0.78)}"/><polygon points="${right}" fill="${shade(color, 0.6)}"/>` : '') +
       `<polygon points="${top}" fill="${color}"/></g>`;
-    this.push((X0 + X1) / 2 + (Y0 + Y1) / 2 + z0 * 0.02, svg, o);
+    this.push(top ? z0 + ((X0 + X1) / 2 + (Y0 + Y1) / 2) * 1e-4 : (X0 + X1) / 2 + (Y0 + Y1) / 2 + z0 * 0.02, svg, o);
     return this;
   }
 
@@ -113,8 +126,8 @@ export class Iso {
   cyl(cx: number, cy: number, r: number, z0: number, z1: number, color: string, o?: Opts & { topColor?: string }) {
     const [bx, by] = this.pt(cx, cy, z0);
     const [, ty] = this.pt(cx, cy, z1);
-    const rx = r * 1.2247;
-    const ry = r * 0.7071;
+    const rx = ex(r);
+    const ry = ey(r);
     const edge = o?.stroke ?? shade(color, 0.5);
     const id = `cg${color.replace(/[^0-9a-z]/gi, '')}`;
     const svg =
@@ -130,8 +143,8 @@ export class Iso {
   dome(cx: number, cy: number, r: number, z0: number, z1: number, color: string, o?: Opts) {
     const [bx, by] = this.pt(cx, cy, z0);
     const [, ty] = this.pt(cx, cy, z1);
-    const rx = r * 1.2247;
-    const ry = r * 0.7071;
+    const rx = ex(r);
+    const ry = ey(r);
     const svg =
       `<g ${o?.attrs ?? ''}>` +
       `<path d="M${f(bx - rx)} ${f(ty)} V${f(by)} A${f(rx)} ${f(ry)} 0 0 0 ${f(bx + rx)} ${f(by)} V${f(ty)} A${f(rx)} ${f(rx)} 0 0 0 ${f(bx - rx)} ${f(ty)} Z" fill="${color}" stroke="${shade(color, 0.6)}" stroke-width="0.7"/>` +
@@ -145,7 +158,7 @@ export class Iso {
     const [x, y] = this.pt(cx, cy, z);
     this.push(
       this.depth(cx, cy, z),
-      `<ellipse ${o?.attrs ?? ''} cx="${f(x)}" cy="${f(y)}" rx="${f(r * 1.2247)}" ry="${f(r * 0.7071)}" fill="${color}"${o?.stroke ? ` stroke="${o.stroke}" stroke-width="0.6"` : ''}/>`,
+      `<ellipse ${o?.attrs ?? ''} cx="${f(x)}" cy="${f(y)}" rx="${f(ex(r))}" ry="${f(ey(r))}" fill="${color}"${o?.stroke ? ` stroke="${o.stroke}" stroke-width="0.6"` : ''}/>`,
       o,
     );
     return this;
@@ -184,7 +197,7 @@ export class Iso {
   plane(z: number, content: string, at: [number, number] = [0, 0], o?: Opts) {
     const [ax, ay] = rotate(this.rot, 1, 0);
     const [cx, cy] = rotate(this.rot, 0, 1);
-    const m = [KX * (ax - ay), KY * (ax + ay), KX * (cx - cy), KY * (cx + cy), 0, -z].map(f).join(' ');
+    const m = (top ? [ax, ay, cx, cy, 0, 0] : [KX * (ax - ay), KY * (ax + ay), KX * (cx - cy), KY * (cx + cy), 0, -z]).map(f).join(' ');
     this.push(this.depth(at[0], at[1], z) + 0.01, `<g ${o?.attrs ?? ''} transform="matrix(${m})">${content}</g>`, o);
     return this;
   }
@@ -199,4 +212,4 @@ export class Iso {
 }
 
 /** SVG matrix for the bare tabletop plane (no rotation). */
-export const PLANE = `matrix(${KX} ${KY} ${-KX} ${KY} 0 0)`;
+export const planeMatrix = () => (top ? 'matrix(1 0 0 1 0 0)' : `matrix(${KX} ${KY} ${-KX} ${KY} 0 0)`);

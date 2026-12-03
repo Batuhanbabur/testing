@@ -1,5 +1,5 @@
 // The part registry.
-import { Iso, proj } from './iso';
+import { Iso, isTop, proj } from './iso';
 import { toWorld, type Part } from './model';
 import { moduleParts } from './modules';
 import { coreParts, type PartDef } from './parts';
@@ -33,7 +33,7 @@ export function screenBounds(part: Part): [number, number, number, number] {
 export function depthOf(part: Part): number {
   const [bx, by, bw, bh] = PARTS[part.type].box;
   const [cx, cy] = toWorld(part, bx + bw / 2, by + bh / 2);
-  return cx + cy;
+  return isTop() ? PARTS[part.type].height : cx + cy;
 }
 
 export { Iso };
