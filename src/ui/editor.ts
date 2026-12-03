@@ -5,7 +5,9 @@ import {
   P, WIRE_COLORS, cloneCircuit, newId, snap, toWorld,
   type Circuit, type Part, type Rot, type Term, type Wire,
 } from '../circuit/model';
-import { PARTS, type Live, type PinDef } from '../circuit/parts';
+import { Iso, PLANE, proj, rotate, unproj } from '../circuit/iso';
+import { PARTS, depthOf, screenBounds } from '../circuit/library';
+import type { Live, PinDef } from '../circuit/parts';
 
 const NS = 'http://www.w3.org/2000/svg';
 const PIN_RADIUS = 5.5;
@@ -15,6 +17,7 @@ interface PinHit {
   pin: PinDef;
   x: number;
   y: number;
+  z: number;
 }
 
 type Selection = { kind: 'part' | 'wire'; id: string } | null;
@@ -24,6 +27,7 @@ type Gesture =
   | { kind: 'drag'; sx: number; sy: number; items: { part: Part; x: number; y: number }[]; moved: boolean; before: string }
   | { kind: 'wire'; from: PinHit; sx: number; sy: number; sticky: boolean }
   | { kind: 'knob'; part: Part }
+  | { kind: 'stick'; part: Part }
   | { kind: 'press'; part: Part };
 
 export class Editor {
@@ -44,6 +48,7 @@ export class Editor {
   private junctions: SVGGElement;
   private partEls = new Map<string, SVGGElement>();
   private pinIndex: Map<string, PinHit> | null = null;
+  private zLevels: number[] = [0];
   private gesture: Gesture | null = null;
   private undoStack: string[] = [];
   private redoStack: string[] = [];
@@ -54,17 +59,18 @@ export class Editor {
     svg.innerHTML = `
       <defs>
         <pattern id="grid" width="${P}" height="${P}" patternUnits="userSpaceOnUse">
-          <circle cx="0" cy="0" r="0.7" fill="var(--mat-dot)"/><circle cx="${P}" cy="0" r="0.7" fill="var(--mat-dot)"/>
-          <circle cx="0" cy="${P}" r="0.7" fill="var(--mat-dot)"/><circle cx="${P}" cy="${P}" r="0.7" fill="var(--mat-dot)"/>
+          <circle cx="0" cy="0" r="0.8" fill="var(--mat-dot)"/><circle cx="${P}" cy="0" r="0.8" fill="var(--mat-dot)"/>
+          <circle cx="0" cy="${P}" r="0.8" fill="var(--mat-dot)"/><circle cx="${P}" cy="${P}" r="0.8" fill="var(--mat-dot)"/>
         </pattern>
         <pattern id="grid5" width="${P * 10}" height="${P * 10}" patternUnits="userSpaceOnUse">
           <rect width="${P * 10}" height="${P * 10}" fill="url(#grid)"/>
-          <path d="M0 0H${P * 10}M0 0V${P * 10}" stroke="var(--mat-line)" stroke-width="0.6"/>
+          <path d="M0 0H${P * 10}M0 0V${P * 10}" stroke="var(--mat-line)" stroke-width="0.7"/>
         </pattern>
         <filter id="glow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="5"/></filter>
+        <filter id="soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="3.5"/></filter>
       </defs>
       <g class="world">
-        <rect class="mat" x="-6000" y="-6000" width="12000" height="12000" fill="url(#grid5)"/>
+        <g transform="${PLANE}"><rect class="mat" x="-6000" y="-6000" width="12000" height="12000" fill="url(#grid5)"/></g>
         <g class="parts"></g><g class="wires"></g>
         <g class="overlay">
           <g class="junctions"></g>
@@ -166,7 +172,7 @@ export class Editor {
     if (!def) return;
     this.pushUndo();
     const r = this.svg.getBoundingClientRect();
-    const [cx, cy] = this.toWorldPt(r.left + r.width / 2, r.top + r.height / 2);
+    const [cx, cy] = this.toPlane(r.left + r.width / 2, r.top + r.height / 2);
     const x0 = snap(cx - def.box[0] - def.box[2] / 2);
     const y0 = snap(cy - def.box[1] - def.box[3] / 2);
     const part: Part = { id: newId(type[0]), type, x: x0, y: y0, rot: 0, props: { ...def.defaults } };
@@ -224,7 +230,8 @@ export class Editor {
     if (!part || PARTS[part.type].rotatable === false) return;
     this.pushUndo();
     part.rot = ((part.rot + 90) % 360) as Rot;
-    this.placePart(part);
+    this.drawPart(part);
+    this.sortParts();
     this.drawWires();
     this.changed(false);
   }
@@ -248,11 +255,11 @@ export class Editor {
     if (!this.circuit.parts.length || !r.width) return;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const p of this.circuit.parts) {
-      const b = this.bounds(p);
+      const b = screenBounds(p);
       x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[2]); y1 = Math.max(y1, b[3]);
     }
     const pad = 40;
-    const k = Math.max(0.5, Math.min(2.2, (r.width - pad * 2) / (x1 - x0), (r.height - pad * 2) / (y1 - y0)));
+    const k = Math.max(0.5, Math.min(2.4, (r.width - pad * 2) / (x1 - x0), (r.height - pad * 2) / (y1 - y0)));
     this.view = { k, x: (r.width - (x0 + x1) * k) / 2, y: (r.height - (y0 + y1) * k) / 2 };
     this.applyView();
   }
@@ -270,19 +277,31 @@ export class Editor {
   private rebuild() {
     this.partsLayer.textContent = '';
     this.partEls.clear();
-    const ordered = [...this.circuit.parts].sort((a, b) => PARTS[a.type].layer - PARTS[b.type].layer);
-    for (const part of ordered) {
+    for (const part of this.circuit.parts) {
       const g = document.createElementNS(NS, 'g') as SVGGElement;
       g.dataset.part = part.id;
-      this.partsLayer.appendChild(g);
       this.partEls.set(part.id, g);
       this.drawPart(part);
     }
+    this.sortParts();
     this.drawWires();
   }
 
+  private ordered() {
+    return [...this.circuit.parts].sort((a, b) => PARTS[a.type].layer - PARTS[b.type].layer || depthOf(a) - depthOf(b));
+  }
+
+  /** Paint order: flat things first, then back to front. */
+  private sortParts() {
+    for (const part of this.ordered()) {
+      const g = this.partEls.get(part.id);
+      if (g) this.partsLayer.appendChild(g);
+    }
+  }
+
   private placePart(part: Part) {
-    this.partEls.get(part.id)?.setAttribute('transform', `translate(${part.x} ${part.y}) rotate(${part.rot})`);
+    const [sx, sy] = proj(part.x, part.y);
+    this.partEls.get(part.id)?.setAttribute('transform', `translate(${sx.toFixed(2)} ${sy.toFixed(2)})`);
   }
 
   private drawPart(part: Part) {
@@ -290,45 +309,84 @@ export class Editor {
     if (!g) return;
     const def = PARTS[part.type];
     const [bx, by, bw, bh] = def.box;
+    const flat = (cls: string, grow: number, rx: number) =>
+      new Iso(part.rot).plane(0, `<rect class="${cls}" x="${bx - grow}" y="${by - grow}" width="${bw + grow * 2}" height="${bh + grow * 2}" rx="${rx}"/>`).out();
+    const [wx, wy] = new Iso(part.rot).pt(bx + bw / 2, by + bh / 2, def.height + 12);
     g.innerHTML =
-      `<rect class="hit" x="${bx}" y="${by}" width="${bw}" height="${bh}" fill="transparent"/>` +
+      flat('hit', 0, 0) +
       def.svg(part) +
-      `<rect class="sel-outline" x="${bx - 2}" y="${by - 2}" width="${bw + 4}" height="${bh + 4}" rx="5"/>` +
-      `<g class="warn-badge" transform="translate(${bx + bw - 4} ${by + 4})"><circle r="6.5"/><text y="3.2" text-anchor="middle">!</text></g>`;
+      flat('sel-outline', 2, 4) +
+      `<g class="warn-badge" transform="translate(${wx.toFixed(1)} ${wy.toFixed(1)})"><circle r="6.5"/><text y="3.2" text-anchor="middle">!</text></g>`;
     g.classList.toggle('selected', this.selection?.kind === 'part' && this.selection.id === part.id);
     g.classList.toggle('warned', this.warned.has(part.id));
     this.placePart(part);
   }
 
   private termPos(t: Term): [number, number] | null {
-    const part = this.part(t.part);
-    const pin = part && PARTS[part.type].pins.find((p) => p.id === t.pin);
-    return part && pin ? toWorld(part, pin.x, pin.y) : null;
+    return this.termInfo(t)?.p ?? null;
   }
 
-  private wirePath(a: [number, number], b: [number, number]) {
-    const dx = b[0] - a[0];
-    const dy = b[1] - a[1];
-    const dist = Math.hypot(dx, dy);
-    const sag = Math.min(46, dist * 0.22);
-    // bow sideways for steep wires, downwards for flat ones
-    const steep = Math.abs(dy) > Math.abs(dx) * 1.5;
-    const mx = (a[0] + b[0]) / 2 + (steep ? sag * 0.8 : 0);
-    const my = (a[1] + b[1]) / 2 + (steep ? 0 : sag);
-    return `M${a[0]} ${a[1]} Q${mx} ${my} ${b[0]} ${b[1]}`;
+  /** Screen position of a pin, and the direction a wire should leave it in (away from the part's body). */
+  private termInfo(t: Term): { p: [number, number]; d: [number, number] } | null {
+    const part = this.part(t.part);
+    const def = part && PARTS[part.type];
+    const pin = def?.pins.find((q) => q.id === t.pin);
+    if (!part || !def || !pin) return null;
+    return this.pinInfo(part, pin);
+  }
+
+  private pinInfo(part: Part, pin: PinDef): { p: [number, number]; d: [number, number] } {
+    const def = PARTS[part.type];
+    const [x, y] = toWorld(part, pin.x, pin.y);
+    const p = proj(x, y, pin.z ?? 0);
+    // boards and breadboards are flat: wires simply rise out of them
+    if (def.layer < 3) return { p, d: [0, 0] };
+    const [bx, by, bw, bh] = def.box;
+    const [cx, cy] = toWorld(part, bx + bw / 2, by + bh / 2);
+    const c = proj(cx, cy, pin.z ?? 0);
+    const len = Math.hypot(p[0] - c[0], p[1] - c[1]);
+    return { p, d: len < 1 ? [0, 0] : [(p[0] - c[0]) / len, (p[1] - c[1]) / len] };
+  }
+
+  /** Jumper wires leave their pins going up (and away from the part), then arc over to the other end. */
+  private wireCurve(a: [number, number], b: [number, number], da: [number, number] = [0, 0], db: [number, number] = [0, 0]) {
+    const lift = Math.min(64, 16 + Math.hypot(b[0] - a[0], b[1] - a[1]) * 0.28);
+    const side = Math.min(26, lift * 0.6);
+    return [a, [a[0] + da[0] * side, a[1] + da[1] * side * 0.6 - lift], [b[0] + db[0] * side, b[1] + db[1] * side * 0.6 - lift], b] as [number, number][];
+  }
+
+  private wirePath(a: [number, number], b: [number, number], da?: [number, number], db?: [number, number]) {
+    const [p0, p1, p2, p3] = this.wireCurve(a, b, da, db);
+    const f = (v: number) => v.toFixed(1);
+    return `M${f(p0[0])} ${f(p0[1])} C${f(p1[0])} ${f(p1[1])} ${f(p2[0])} ${f(p2[1])} ${f(p3[0])} ${f(p3[1])}`;
+  }
+
+  /** Only the middle of a wire is clickable, so its ends never steal clicks from the parts they plug into. */
+  private wireHitPath(a: [number, number], b: [number, number], da?: [number, number], db?: [number, number]) {
+    const [p0, p1, p2, p3] = this.wireCurve(a, b, da, db);
+    let d = '';
+    for (let i = 0; i <= 12; i++) {
+      const t = 0.22 + (0.56 * i) / 12;
+      const u = 1 - t;
+      const x = u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0];
+      const y = u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1];
+      d += `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`;
+    }
+    return d;
   }
 
   private drawWires() {
     let html = '';
     for (const w of this.circuit.wires) {
-      const a = this.termPos(w.a);
-      const b = this.termPos(w.b);
-      if (!a || !b) continue;
-      const d = this.wirePath(a, b);
+      const A = this.termInfo(w.a);
+      const B = this.termInfo(w.b);
+      if (!A || !B) continue;
+      const [a, b] = [A.p, B.p];
+      const d = this.wirePath(a, b, A.d, B.d);
       const sel = this.selection?.kind === 'wire' && this.selection.id === w.id;
       html += `<g data-wire="${w.id}" class="wire${sel ? ' selected' : ''}">
-        <path class="wire-hit" d="${d}"/><path class="wire-edge" d="${d}"/><path class="wire-core" d="${d}" stroke="${w.color}"/>
-        <circle cx="${a[0]}" cy="${a[1]}" r="3.2" fill="${w.color}" class="wire-end"/><circle cx="${b[0]}" cy="${b[1]}" r="3.2" fill="${w.color}" class="wire-end"/>
+        <path class="wire-hit" d="${this.wireHitPath(a, b, A.d, B.d)}"/><path class="wire-edge" d="${d}"/><path class="wire-core" d="${d}" stroke="${w.color}"/><path class="wire-shine" d="${d}"/>
+        <circle cx="${a[0].toFixed(1)}" cy="${a[1].toFixed(1)}" r="3.2" fill="${w.color}" class="wire-end"/><circle cx="${b[0].toFixed(1)}" cy="${b[1].toFixed(1)}" r="3.2" fill="${w.color}" class="wire-end"/>
       </g>`;
     }
     this.wiresLayer.innerHTML = html;
@@ -346,7 +404,8 @@ export class Editor {
         if (other === undefined) seen.set(key, part.id);
         else if (other !== part.id && other !== '*') {
           seen.set(key, '*');
-          html += `<circle cx="${x}" cy="${y}" r="3.6"/>`;
+          const [sx, sy] = proj(x, y, 0);
+          html += `<ellipse cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" rx="4.2" ry="2.4"/>`;
         }
       }
     }
@@ -374,23 +433,38 @@ export class Editor {
   }
 
   // ------------------------------------------------------------ hit testing
-  private toWorldPt(clientX: number, clientY: number): [number, number] {
+  /** client pixels -> the canvas' own (isometric) drawing coordinates */
+  private toScreenPt(clientX: number, clientY: number): [number, number] {
     const r = this.svg.getBoundingClientRect();
     return [(clientX - r.left - this.view.x) / this.view.k, (clientY - r.top - this.view.y) / this.view.k];
   }
 
-  private pinAt(wx: number, wy: number): PinHit | null {
+  /** client pixels -> grid position on the table, for something at height z */
+  private toPlane(clientX: number, clientY: number, z = 0): [number, number] {
+    const [sx, sy] = this.toScreenPt(clientX, clientY);
+    return unproj(sx, sy, z);
+  }
+
+  private pinAt(clientX: number, clientY: number): PinHit | null {
     if (!this.pinIndex) {
       this.pinIndex = new Map();
-      const ordered = [...this.circuit.parts].sort((a, b) => PARTS[a.type].layer - PARTS[b.type].layer);
-      for (const part of ordered)
+      const levels = new Set<number>([0]);
+      for (const part of this.ordered())
         for (const pin of PARTS[part.type].pins) {
           const [x, y] = toWorld(part, pin.x, pin.y);
-          this.pinIndex.set(`${x},${y}`, { part, pin, x, y });
+          const z = pin.z ?? 0;
+          levels.add(z);
+          this.pinIndex.set(`${x},${y},${z}`, { part, pin, x, y, z });
         }
+      this.zLevels = [...levels].sort((a, b) => b - a);
     }
-    const hit = this.pinIndex.get(`${snap(wx)},${snap(wy)}`);
-    return hit && Math.hypot(hit.x - wx, hit.y - wy) <= PIN_RADIUS ? hit : null;
+    // raised contacts (header tops) hide whatever is on the table behind them
+    for (const z of this.zLevels) {
+      const [wx, wy] = this.toPlane(clientX, clientY, z);
+      const hit = this.pinIndex.get(`${snap(wx)},${snap(wy)},${z}`);
+      if (hit && Math.hypot(hit.x - wx, hit.y - wy) <= PIN_RADIUS) return hit;
+    }
+    return null;
   }
 
   private hover(hit: PinHit | null, e?: PointerEvent) {
@@ -401,8 +475,9 @@ export class Editor {
       return;
     }
     this.hoverRing.setAttribute('visibility', 'visible');
-    this.hoverRing.setAttribute('cx', String(hit.x));
-    this.hoverRing.setAttribute('cy', String(hit.y));
+    const [hx, hy] = proj(hit.x, hit.y, hit.z);
+    this.hoverRing.setAttribute('cx', String(hx));
+    this.hoverRing.setAttribute('cy', String(hy));
     this.svg.classList.add('on-pin');
     const r = this.svg.getBoundingClientRect();
     this.tooltip.hidden = false;
@@ -411,16 +486,24 @@ export class Editor {
     this.tooltip.style.top = `${e.clientY - r.top + 14}px`;
   }
 
+  /** Where a pin is on the page, in client pixels (used by the end-to-end tests). */
+  pinClientPos(partId: string, pinId: string): { x: number; y: number } | null {
+    const pos = this.termPos({ part: partId, pin: pinId });
+    if (!pos) return null;
+    const r = this.svg.getBoundingClientRect();
+    return { x: r.left + this.view.x + pos[0] * this.view.k, y: r.top + this.view.y + pos[1] * this.view.k };
+  }
+
   // ------------------------------------------------------------ gestures
   private down(e: PointerEvent) {
     if (e.button === 2) return;
     this.svg.setPointerCapture(e.pointerId);
-    const [wx, wy] = this.toWorldPt(e.clientX, e.clientY);
+    const [wx, wy] = this.toPlane(e.clientX, e.clientY);
     const target = e.target as Element;
 
     // finishing a click-to-click wire
     if (this.gesture?.kind === 'wire' && this.gesture.sticky) {
-      const hit = this.pinAt(wx, wy);
+      const hit = this.pinAt(e.clientX, e.clientY);
       if (hit) this.finishWire(this.gesture.from, hit);
       this.cancelWire();
       return;
@@ -440,16 +523,21 @@ export class Editor {
         part.props.pressed = true;
         this.gesture = { kind: 'press', part };
       } else if (kind === 'toggle') {
-        this.setProp(part, 'pos', part.props.pos ? 0 : 1);
+        const key = act.dataset.key ?? 'pos';
+        this.pushUndo();
+        part.props[key] = part.props[key] ? 0 : 1;
+        this.changed(false);
       } else if (kind === 'knob') {
         this.pushUndo();
         this.gesture = { kind: 'knob', part };
-        this.turnKnob(part, wx, wy);
+        this.turnKnob(part, e);
+      } else if (kind === 'stick') {
+        this.gesture = { kind: 'stick', part };
       }
       return;
     }
 
-    const hit = this.pinAt(wx, wy);
+    const hit = this.pinAt(e.clientX, e.clientY);
     if (hit) {
       this.gesture = { kind: 'wire', from: hit, sx: e.clientX, sy: e.clientY, sticky: false };
       return;
@@ -487,10 +575,10 @@ export class Editor {
   }
 
   private move(e: PointerEvent) {
-    const [wx, wy] = this.toWorldPt(e.clientX, e.clientY);
+    const [wx, wy] = this.toPlane(e.clientX, e.clientY);
     const g = this.gesture;
     if (!g) {
-      this.hover(this.pinAt(wx, wy), e);
+      this.hover(this.pinAt(e.clientX, e.clientY), e);
       return;
     }
     switch (g.kind) {
@@ -510,28 +598,34 @@ export class Editor {
           it.part.y = it.y + dy;
           this.placePart(it.part);
         }
+        this.sortParts();
         this.drawWires();
         this.changed(true);
         break;
       }
       case 'wire': {
-        const hit = this.pinAt(wx, wy);
+        const hit = this.pinAt(e.clientX, e.clientY);
         this.hover(hit, e);
-        const to: [number, number] = hit ? [hit.x, hit.y] : [wx, wy];
-        this.rubber.setAttribute('d', this.wirePath([g.from.x, g.from.y], to));
+        const to = hit ? proj(hit.x, hit.y, hit.z) : this.toScreenPt(e.clientX, e.clientY);
+        this.rubber.setAttribute('d', this.wirePath(proj(g.from.x, g.from.y, g.from.z), to, this.pinInfo(g.from.part, g.from.pin).d, hit ? this.pinInfo(hit.part, hit.pin).d : undefined));
         this.rubber.setAttribute('stroke', WIRE_COLORS[this.wireColor % WIRE_COLORS.length]);
         break;
       }
       case 'knob':
-        this.turnKnob(g.part, wx, wy);
+        this.turnKnob(g.part, e);
         break;
+      case 'stick': {
+        const [lx, ly] = this.handleOffset(g.part, e);
+        g.part.props.x = 0.5 + Math.max(-0.5, Math.min(0.5, lx / 22));
+        g.part.props.y = 0.5 + Math.max(-0.5, Math.min(0.5, ly / 22));
+        break;
+      }
     }
   }
 
   private up(e: PointerEvent) {
     const g = this.gesture;
     if (!g) return;
-    const [wx, wy] = this.toWorldPt(e.clientX, e.clientY);
     switch (g.kind) {
       case 'drag':
         if (g.moved) {
@@ -540,12 +634,12 @@ export class Editor {
         }
         break;
       case 'wire': {
-        const hit = this.pinAt(wx, wy);
+        const hit = this.pinAt(e.clientX, e.clientY);
         const dragged = Math.hypot(e.clientX - g.sx, e.clientY - g.sy) > 6;
         if (!g.sticky && !dragged) {
           // a click on a pin: keep the wire attached to the cursor until the next click
           g.sticky = true;
-          this.rubber.setAttribute('d', this.wirePath([g.from.x, g.from.y], [wx, wy]));
+          this.rubber.setAttribute('d', this.wirePath(proj(g.from.x, g.from.y, g.from.z), this.toScreenPt(e.clientX, e.clientY)));
           this.rubber.setAttribute('stroke', WIRE_COLORS[this.wireColor % WIRE_COLORS.length]);
           return;
         }
@@ -558,6 +652,10 @@ export class Editor {
         break;
       case 'knob':
         this.onChange();
+        break;
+      case 'stick':
+        g.part.props.x = 0.5;
+        g.part.props.y = 0.5;
         break;
     }
     this.gesture = null;
@@ -580,7 +678,7 @@ export class Editor {
     // red for power, black for ground, otherwise cycle through the signal colours
     const names = `${from.pin.id} ${to.pin.id}`;
     let color: string;
-    if (/GND|tn\.|bn\.|(^| )-( |$)/.test(names)) color = '#2b2f36';
+    if (/GND|tn\.|bn\.|(^| )-( |$)/.test(names)) color = '#3b414a';
     else if (/3V3|5V|tp\.|bp\.|V\+/.test(names)) color = '#e5484d';
     else {
       const signal = ['#2f9e5b', '#3b82f6', '#f2b233', '#f97316', '#a855f7', '#e8e8e8'];
@@ -593,11 +691,19 @@ export class Editor {
     this.changed(false);
   }
 
-  private turnKnob(part: Part, wx: number, wy: number) {
-    const [cx, cy] = toWorld(part, 12, -29);
-    // angle measured clockwise from "up", in the part's own frame
-    let a = (Math.atan2(wx - cx, -(wy - cy)) * 180) / Math.PI - part.rot;
-    a = ((a + 540) % 360) - 180;
+  /** Pointer position relative to a part's knob/stick, in the part's own (unrotated) frame. */
+  private handleOffset(part: Part, e: PointerEvent): [number, number] {
+    const h = PARTS[part.type].handle ?? { x: 0, y: 0, z: 0 };
+    const [cx, cy] = toWorld(part, h.x, h.y);
+    const [wx, wy] = this.toPlane(e.clientX, e.clientY, h.z);
+    return rotate(((360 - part.rot) % 360) as Rot, wx - cx, wy - cy);
+  }
+
+  private turnKnob(part: Part, e: PointerEvent) {
+    const [lx, ly] = this.handleOffset(part, e);
+    if (Math.hypot(lx, ly) < 2) return;
+    // angle measured clockwise from the side facing away from the pins
+    const a = (Math.atan2(lx, -ly) * 180) / Math.PI;
     part.props.pos = Math.max(0, Math.min(1, (Math.max(-135, Math.min(135, a)) + 135) / 270));
   }
 

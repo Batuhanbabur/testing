@@ -13,7 +13,7 @@ export class CompileError extends Error {
   }
 }
 
-type Ty = string; // int | float | bool | char | String | void | num | Servo | Serial | <t>[]
+type Ty = string; // int | float | bool | char | String | void | num | <class name> | <t>[]
 
 interface Tok {
   k: 'id' | 'num' | 'str' | 'chr' | 'op' | 'eof';
@@ -37,8 +37,43 @@ interface Sym {
 const TYPE_WORDS = new Set([
   'void', 'int', 'long', 'short', 'char', 'float', 'double', 'bool', 'boolean', 'byte', 'word',
   'String', 'uint8_t', 'int8_t', 'uint16_t', 'int16_t', 'uint32_t', 'int32_t', 'uint64_t',
-  'int64_t', 'size_t', 'auto', 'Servo', 'unsigned', 'signed',
+  'int64_t', 'size_t', 'auto', 'unsigned', 'signed',
 ]);
+// Library classes the runtime provides: method name -> return type.
+// print/println get the argument's type appended, like Serial.
+export const CLASSES: Record<string, Record<string, Ty>> = {
+  Serial: {
+    begin: 'void', end: 'void', print: 'void', println: 'void', printf: 'void', write: 'void', flush: 'void',
+    setTimeout: 'void', available: 'int', read: 'int', peek: 'int', parseInt: 'int', parseFloat: 'float',
+    readString: 'String', readStringUntil: 'String',
+  },
+  Wire: { begin: 'bool', setClock: 'void', end: 'void' },
+  Servo: {
+    attach: 'int', detach: 'void', write: 'void', writeMicroseconds: 'void', read: 'int',
+    readMicroseconds: 'int', attached: 'bool', setPeriodHertz: 'void',
+  },
+  DHT: { begin: 'void', readTemperature: 'float', readHumidity: 'float', computeHeatIndex: 'float' },
+  Adafruit_NeoPixel: {
+    begin: 'void', show: 'void', setPixelColor: 'void', getPixelColor: 'int', Color: 'int', ColorHSV: 'int',
+    fill: 'void', clear: 'void', setBrightness: 'void', getBrightness: 'int', numPixels: 'int', gamma32: 'int',
+  },
+  Adafruit_SSD1306: {
+    begin: 'bool', display: 'void', clearDisplay: 'void', print: 'void', println: 'void', setCursor: 'void',
+    setTextSize: 'void', setTextColor: 'void', setTextWrap: 'void', drawPixel: 'void', drawLine: 'void',
+    drawRect: 'void', fillRect: 'void', drawCircle: 'void', fillCircle: 'void', drawFastHLine: 'void',
+    drawFastVLine: 'void', fillScreen: 'void', invertDisplay: 'void', width: 'int', height: 'int',
+    getCursorX: 'int', getCursorY: 'int', setRotation: 'void', dim: 'void',
+  },
+  LiquidCrystal_I2C: {
+    init: 'void', begin: 'void', backlight: 'void', noBacklight: 'void', clear: 'void', home: 'void',
+    setCursor: 'void', print: 'void', println: 'void', write: 'void', display: 'void', noDisplay: 'void',
+    cursor: 'void', noCursor: 'void', blink: 'void', noBlink: 'void',
+  },
+};
+/** Classes a sketch can declare variables of (Serial and Wire are ready-made objects). */
+const DECLARABLE = Object.keys(CLASSES).filter((c) => c !== 'Serial' && c !== 'Wire');
+for (const c of DECLARABLE) TYPE_WORDS.add(c);
+
 const QUALIFIERS = new Set(['const', 'static', 'volatile', 'constexpr', 'inline', 'extern']);
 const UNSUPPORTED: Record<string, string> = {
   struct: 'struct', class: 'class', typedef: 'typedef', template: 'template',
@@ -66,7 +101,7 @@ export const API_FUNCS: Record<string, Ty> = {
   atan2: 'float', log: 'float', exp: 'float', floor: 'float', ceil: 'float', fabs: 'float',
   round: 'int', radians: 'float', degrees: 'float', isnan: 'bool',
   random: 'int', randomSeed: 'void',
-  neopixelWrite: 'void', rgbLedWrite: 'void',
+  neopixelWrite: 'void', rgbLedWrite: 'void', pulseIn: 'int',
   bitRead: 'int', bit: 'int', lowByte: 'int', highByte: 'int',
 };
 
@@ -75,7 +110,9 @@ export const API_CONSTS: Record<string, Ty> = {
   LED_BUILTIN: 'int', RGB_BUILTIN: 'int', RGB_BRIGHTNESS: 'int',
   PI: 'float', HALF_PI: 'float', TWO_PI: 'float',
   HEX: 'int', DEC: 'int', BIN: 'int', OCT: 'int',
-  Serial: 'Serial',
+  Serial: 'Serial', Wire: 'Wire', SDA: 'int', SCL: 'int',
+  DHT11: 'int', DHT22: 'int', DHT21: 'int', NEO_GRB: 'int', NEO_RGB: 'int', NEO_RGBW: 'int', NEO_KHZ800: 'int', NEO_KHZ400: 'int',
+  SSD1306_SWITCHCAPVCC: 'int', SSD1306_WHITE: 'int', SSD1306_BLACK: 'int', SSD1306_INVERSE: 'int', WHITE: 'int', BLACK: 'int',
   ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`A${i}`, 'int'])),
 };
 
@@ -306,7 +343,7 @@ class Parser {
     else if (has('float') || has('double')) ty = 'float';
     else if (has('bool') || has('boolean')) ty = 'bool';
     else if (has('String')) ty = 'String';
-    else if (has('Servo')) ty = 'Servo';
+    else if (words.some((w) => DECLARABLE.includes(w))) ty = words.find((w) => DECLARABLE.includes(w))!;
     else if (has('auto')) ty = 'auto';
     else if (has('char') && !has('unsigned')) ty = 'char';
     else ty = 'int';
@@ -324,7 +361,7 @@ class Parser {
   defaultFor(ty: Ty): string {
     if (ty === 'bool') return 'false';
     if (ty === 'String') return '""';
-    if (ty === 'Servo') return 'new Servo()';
+    if (DECLARABLE.includes(ty)) return `new ${ty}()`;
     return '0';
   }
 
@@ -362,7 +399,7 @@ class Parser {
           tyWords.push(this.toks[j].v);
           j--;
         }
-        if (!tyWords.some((w) => TYPE_WORDS.has(w))) continue;
+        if (!tyWords.some((w) => TYPE_WORDS.has(w)) || tyWords.some((w) => DECLARABLE.includes(w))) continue;
         if (!this.looksLikeParams(i + 2)) continue;
         const tyOf = (ws: string[]): Ty =>
           ws.includes('[') || ws.includes('*')
@@ -424,7 +461,7 @@ class Parser {
     if (this.is('IRAM_ATTR')) this.pos++;
     const nameTok = this.t;
     const name = this.ident();
-    if (this.is('(') && this.looksLikeParams(this.pos + 1)) {
+    if (this.is('(') && !DECLARABLE.includes(ty) && this.looksLikeParams(this.pos + 1)) {
       this.parseFunction(name, nameTok, ty, line);
     } else {
       this.pos--; // parseDeclarators re-reads the name
@@ -437,7 +474,7 @@ class Parser {
   /** After a '(' at top level: parameter list (function) or constructor arguments (variable)? */
   looksLikeParams(i: number) {
     const t = this.toks[i];
-    return this.is(')', t) || this.isTypeStart(t);
+    return this.is(')', t) || (this.isTypeStart(t) && !this.is('(', this.toks[i + 1]));
   }
 
   parseEnum() {
@@ -540,6 +577,8 @@ class Parser {
         const e = this.parseAssign();
         if (ty === 'auto') ty = e.ty === 'auto' ? 'num' : e.ty;
         init = this.coerce(e, ty);
+      } else if (this.is('(') && DECLARABLE.includes(ty)) {
+        init = `new ${ty}(${this.parseArgs().map((a) => a.js).join(', ')})`;
       } else if (this.is('(') && (ty === 'String' || isNum(ty))) {
         this.pos++;
         const e = this.parseAssign();
@@ -854,6 +893,12 @@ class Parser {
           return { js: `(${tok.v}${e.js})`, ty: e.ty };
         }
         case '&':
+          // &Wire is how display libraries are handed the I2C bus
+          if (this.is('Wire', this.peek())) {
+            this.pos += 2;
+            return { js: 'Wire', ty: 'Wire' };
+          }
+          this.err('İşaretçiler (pointer) desteklenmiyor');
         case '*':
           this.err('İşaretçiler (pointer) desteklenmiyor');
         case '(':
@@ -924,29 +969,14 @@ class Parser {
     if (!this.is('(')) this.err(`'.${name}' bir fonksiyon olarak çağrılmalı`, tok);
     const args = this.parseArgs();
     const a = args.map((x) => x.js);
-    if (obj.ty === 'Serial') {
+    const cls = CLASSES[obj.ty];
+    if (cls) {
+      if (!(name in cls)) this.err(`${obj.ty}.${name}() desteklenmiyor`, tok);
       if (name === 'print' || name === 'println') {
-        if (!args.length) return { js: `Serial.${name}("")`, ty: 'void' };
-        return {
-          js: `Serial.${name}(${a[0]}, ${a[1] ?? 'undefined'}, ${JSON.stringify(args[0].ty)})`,
-          ty: 'void',
-        };
+        if (!args.length) return { js: `${obj.js}.${name}("")`, ty: 'void' };
+        return { js: `${obj.js}.${name}(${a[0]}, ${a[1] ?? 'undefined'}, ${JSON.stringify(args[0].ty)})`, ty: 'void' };
       }
-      const ret: Record<string, Ty> = {
-        begin: 'void', end: 'void', printf: 'void', write: 'void', flush: 'void', setTimeout: 'void',
-        available: 'int', read: 'int', peek: 'int', parseInt: 'int', parseFloat: 'float',
-        readString: 'String', readStringUntil: 'String',
-      };
-      if (!(name in ret)) this.err(`Serial.${name}() desteklenmiyor`, tok);
-      return { js: `Serial.${name}(${a.join(', ')})`, ty: ret[name] };
-    }
-    if (obj.ty === 'Servo') {
-      const ret: Record<string, Ty> = {
-        attach: 'int', detach: 'void', write: 'void', writeMicroseconds: 'void', read: 'int',
-        readMicroseconds: 'int', attached: 'bool', setPeriodHertz: 'void',
-      };
-      if (!(name in ret)) this.err(`Servo.${name}() desteklenmiyor`, tok);
-      return { js: `${obj.js}.${name}(${a.join(', ')})`, ty: ret[name] };
+      return { js: `${obj.js}.${name}(${a.join(', ')})`, ty: cls[name] };
     }
     if (obj.ty === 'String') {
       const s = obj.js;
@@ -1053,5 +1083,5 @@ export function transpile(src: string): string {
   const parser = new Parser(lex(src));
   const body = parser.parseProgram();
   // No newline before the user code: generated line N must stay source line N.
-  return `const {${[...Object.keys(API_FUNCS), ...Object.keys(API_CONSTS), 'Servo', '__tick', '__arr', '__ix', '__at', '__fmt', '__str2', '__toInt', '__toFloat', '__remove'].join(', ')}} = __rt; return (function () { ${body}\nreturn { setup, loop }; })();`;
+  return `const {${[...Object.keys(API_FUNCS), ...Object.keys(API_CONSTS), ...DECLARABLE, '__tick', '__arr', '__ix', '__at', '__fmt', '__str2', '__toInt', '__toFloat', '__remove'].join(', ')}} = __rt; return (function () { ${body}\nreturn { setup, loop }; })();`;
 }

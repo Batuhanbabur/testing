@@ -29,7 +29,7 @@ const wire = (a: string, b: string, color: string): Wire => {
   return { id: `xw${wireSeq++}`, a: { part: ap, pin: an }, b: { part: bp, pin: bn }, color };
 };
 const RED = '#e5484d';
-const BLACK = '#2b2f36';
+const BLACK = '#3b414a';
 const GREEN = '#2f9e5b';
 const BLUE = '#3b82f6';
 const YELLOW = '#f2b233';
@@ -186,7 +186,7 @@ while True:
       wires: [
         ...ledWires(),
         wire('pot:W', 'esp:G14', YELLOW),
-        wire('pot:A', 'esp:GND4', BLACK),
+        wire('pot:A', 'bb:tn.27', BLACK),
         wire('esp:3V3a', 'bb:tp.4', RED),
         wire('pot:B', 'bb:tp.28', RED),
       ],
@@ -391,6 +391,379 @@ while True:
         time.sleep_ms(250)
         buzzer.duty_u16(0)
         time.sleep_ms(50)
+    time.sleep(1)
+`,
+  },
+  {
+    id: 'neopixel',
+    name: 'NeoPixel halka',
+    circuit: {
+      parts: [board(), at('ring', 'neoring', 30 * P, 12 * P)],
+      wires: [wire('ring:DIN', 'esp:G14', GREEN), wire('ring:5V', 'esp:5V', RED), wire('ring:GND', 'esp:GND4', BLACK)],
+    },
+    arduino: `// 12 pikselli WS2812 halka, veri ucu GPIO 14'te.
+#include <Adafruit_NeoPixel.h>
+
+const int PIN = 14;
+const int ADET = 12;
+Adafruit_NeoPixel halka(ADET, PIN, NEO_GRB + NEO_KHZ800);
+
+void setup() {
+  halka.begin();
+  halka.setBrightness(120);
+}
+
+void loop() {
+  static int kayma = 0;
+  for (int i = 0; i < ADET; i++) {
+    // renk tekerleğinde her piksel bir öncekinin biraz ilerisinde
+    halka.setPixelColor(i, halka.ColorHSV((i * 65536 / ADET + kayma) % 65536));
+  }
+  halka.show();
+  kayma += 1500;
+  delay(30);
+}
+`,
+    micropython: `# 12 pikselli WS2812 halka, veri ucu GPIO 14'te.
+from machine import Pin
+from neopixel import NeoPixel
+import time
+
+ADET = 12
+halka = NeoPixel(Pin(14), ADET)
+
+def teker(konum):
+    # 0-255 arası konumu kırmızı -> yeşil -> mavi -> kırmızı rengine çevirir
+    konum %= 256
+    if konum < 85:
+        return (255 - konum * 3, konum * 3, 0)
+    if konum < 170:
+        konum -= 85
+        return (0, 255 - konum * 3, konum * 3)
+    konum -= 170
+    return (konum * 3, 0, 255 - konum * 3)
+
+kayma = 0
+while True:
+    for i in range(ADET):
+        r, g, b = teker(i * 256 // ADET + kayma)
+        halka[i] = (r // 2, g // 2, b // 2)
+    halka.write()
+    kayma += 6
+    time.sleep_ms(30)
+`,
+  },
+  {
+    id: 'oled',
+    name: 'OLED ekran',
+    circuit: {
+      parts: [board(), at('oled', 'oled', 6 * P, 15 * P)],
+      wires: [
+        wire('oled:VCC', 'esp:3V3b', RED),
+        wire('oled:GND', 'esp:GND4', BLACK),
+        wire('oled:SDA', 'esp:G8', BLUE),
+        wire('oled:SCL', 'esp:G9', YELLOW),
+      ],
+    },
+    arduino: `// SSD1306 OLED, I2C: SDA = GPIO 8, SCL = GPIO 9 (ESP32-S3 varsayılanı).
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+Adafruit_SSD1306 ekran(128, 64, &Wire, -1);
+
+void setup() {
+  Serial.begin(115200);
+  if (!ekran.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
+    Serial.println("OLED bulunamadi, kablolari kontrol et");
+    for (;;);
+  }
+  ekran.setTextColor(SSD1306_WHITE);
+}
+
+void loop() {
+  static int sayac = 0;
+  ekran.clearDisplay();
+  ekran.setTextSize(1);
+  ekran.setCursor(0, 0);
+  ekran.println("ESP32-S3 Tezgahi");
+  ekran.drawLine(0, 10, 127, 10, SSD1306_WHITE);
+
+  ekran.setTextSize(3);
+  ekran.setCursor(0, 20);
+  ekran.print(sayac);
+
+  // sağda dönen bir ibre
+  float aci = sayac * 0.3;
+  ekran.drawCircle(104, 40, 18, SSD1306_WHITE);
+  ekran.drawLine(104, 40, 104 + 16 * cos(aci), 40 + 16 * sin(aci), SSD1306_WHITE);
+
+  ekran.display();
+  sayac++;
+  delay(200);
+}
+`,
+    micropython: `# SSD1306 OLED, I2C: SDA = GPIO 8, SCL = GPIO 9.
+from machine import Pin, I2C
+import ssd1306, math, time
+
+i2c = I2C(0, scl=Pin(9), sda=Pin(8))
+print("I2C adresleri:", [hex(a) for a in i2c.scan()])
+ekran = ssd1306.SSD1306_I2C(128, 64, i2c)
+
+sayac = 0
+while True:
+    ekran.fill(0)
+    ekran.text("ESP32-S3", 0, 0)
+    ekran.hline(0, 10, 128, 1)
+    ekran.text("Sayac: %d" % sayac, 0, 24)
+
+    # sağda dönen bir ibre
+    aci = sayac * 0.3
+    ekran.rect(86, 22, 37, 37, 1)
+    ekran.line(104, 40, int(104 + 16 * math.cos(aci)), int(40 + 16 * math.sin(aci)), 1)
+
+    ekran.show()
+    sayac += 1
+    time.sleep_ms(200)
+`,
+  },
+  {
+    id: 'dht-lcd',
+    name: 'DHT22 + LCD',
+    circuit: {
+      parts: [board(), at('dht', 'dht22', -10 * P, 6 * P, { temp: 24, hum: 45 }), at('lcd', 'lcd1602', 2 * P, 17 * P)],
+      wires: [
+        wire('dht:VCC', 'esp:3V3a', RED),
+        wire('dht:GND', 'esp:GND1', BLACK),
+        wire('dht:DATA', 'esp:G4', GREEN),
+        wire('lcd:VCC', 'esp:5V', RED),
+        wire('lcd:GND', 'esp:GND4', BLACK),
+        wire('lcd:SDA', 'esp:G8', BLUE),
+        wire('lcd:SCL', 'esp:G9', YELLOW),
+      ],
+    },
+    arduino: `// DHT22'yi seç, sol üstte çıkan panelden sıcaklık ve nemi değiştir.
+#include <DHT.h>
+#include <LiquidCrystal_I2C.h>
+
+DHT dht(4, DHT22);
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+void setup() {
+  Serial.begin(115200);
+  dht.begin();
+  lcd.init();
+  lcd.backlight();
+}
+
+void loop() {
+  float sicaklik = dht.readTemperature();
+  float nem = dht.readHumidity();
+
+  if (isnan(sicaklik) || isnan(nem)) {
+    lcd.setCursor(0, 0);
+    lcd.print("Sensor yok!     ");
+  } else {
+    lcd.setCursor(0, 0);
+    lcd.print("Sicaklik: ");
+    lcd.print(sicaklik, 1);
+    lcd.print("C ");
+    lcd.setCursor(0, 1);
+    lcd.print("Nem:      ");
+    lcd.print(nem, 0);
+    lcd.print("%  ");
+    Serial.printf("%.1f C, %%%.0f nem\\n", sicaklik, nem);
+  }
+  delay(1000);
+}
+`,
+    micropython: `# DHT22'yi seç, sol üstte çıkan panelden sıcaklık ve nemi değiştir.
+from machine import Pin, I2C
+from i2c_lcd import I2cLcd
+import dht, time
+
+sensor = dht.DHT22(Pin(4))
+lcd = I2cLcd(I2C(0, scl=Pin(9), sda=Pin(8)), 0x27, 2, 16)
+
+while True:
+    try:
+        sensor.measure()
+        lcd.move_to(0, 0)
+        lcd.putstr("Sicaklik: %.1fC " % sensor.temperature())
+        lcd.move_to(0, 1)
+        lcd.putstr("Nem:      %.0f%%  " % sensor.humidity())
+        print("%.1f C, %%%.0f nem" % (sensor.temperature(), sensor.humidity()))
+    except OSError:
+        lcd.move_to(0, 0)
+        lcd.putstr("Sensor yok!     ")
+    time.sleep(1)
+`,
+  },
+  {
+    id: 'sonar',
+    name: 'Ultrasonik mesafe',
+    circuit: {
+      parts: [board(), at('sonar', 'hcsr04', 30 * P, 9 * P, { cm: 50 })],
+      wires: [
+        wire('sonar:VCC', 'esp:5V', RED),
+        wire('sonar:GND', 'esp:GND4', BLACK),
+        wire('sonar:TRIG', 'esp:G13', YELLOW),
+        wire('sonar:ECHO', 'esp:G14', GREEN),
+      ],
+    },
+    arduino: `// HC-SR04'ü seç, panelden mesafeyi değiştir. 20 cm'den yakınsa kart LED'i kırmızı olur.
+// Not: gerçek HC-SR04'ün ECHO ucu 5 V verir; gerçek devrede gerilim bölücü kullan.
+
+const int TRIG = 13;
+const int ECHO = 14;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(TRIG, OUTPUT);
+  pinMode(ECHO, INPUT);
+}
+
+void loop() {
+  digitalWrite(TRIG, LOW);
+  delayMicroseconds(2);
+  digitalWrite(TRIG, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG, LOW);
+
+  long sure = pulseIn(ECHO, HIGH);       // mikro saniye
+  float cm = sure * 0.0343 / 2;          // ses hızı 343 m/s, gidiş-dönüş
+
+  Serial.print(cm, 1);
+  Serial.println(" cm");
+  if (cm < 20) rgbLedWrite(RGB_BUILTIN, 255, 0, 0);
+  else rgbLedWrite(RGB_BUILTIN, 0, 255, 0);
+  delay(300);
+}
+`,
+    micropython: `# HC-SR04'ü seç, panelden mesafeyi değiştir. 20 cm'den yakınsa kart LED'i kırmızı olur.
+from machine import Pin, time_pulse_us
+from neopixel import NeoPixel
+import time
+
+trig = Pin(13, Pin.OUT)
+echo = Pin(14, Pin.IN)
+led = NeoPixel(Pin(48), 1)
+
+while True:
+    trig.off()
+    time.sleep_us(2)
+    trig.on()
+    time.sleep_us(10)
+    trig.off()
+
+    sure = time_pulse_us(echo, 1)          # mikro saniye
+    cm = sure * 0.0343 / 2                 # ses hızı 343 m/s, gidiş-dönüş
+
+    print("%.1f cm" % cm)
+    led[0] = (255, 0, 0) if cm < 20 else (0, 255, 0)
+    led.write()
+    time.sleep(0.3)
+`,
+  },
+  {
+    id: 'sevenseg',
+    name: '7 segment sayaç',
+    circuit: {
+      parts: [board(), breadboard(), onBoard('seg', 'sevenseg', 10, 'd'), onBoard('rs', 'resistor', 12, 'b', { ohms: 47 })],
+      wires: [
+        wire('esp:G4', 'bb:a.13', GREEN),
+        wire('esp:G5', 'bb:a.14', BLUE),
+        wire('esp:G6', 'bb:j.13', YELLOW),
+        wire('esp:G7', 'bb:j.11', ORANGE),
+        wire('esp:G15', 'bb:j.10', GREEN),
+        wire('esp:G16', 'bb:a.11', BLUE),
+        wire('esp:G17', 'bb:a.10', YELLOW),
+        wire('bb:a.16', 'bb:tn.16', BLACK),
+        wire('bb:tn.25', 'esp:GND4', BLACK),
+      ],
+    },
+    arduino: `// Ortak katotlu 7 segment gösterge. Segmentler a-g sırasıyla GPIO 4, 5, 6, 7, 15, 16, 17.
+// Basit olsun diye ortak uçta tek direnç var; düzgün parlaklık için her segmente ayrı direnç takılır.
+
+const int segment[7] = {4, 5, 6, 7, 15, 16, 17};
+
+// her rakam için a b c d e f g
+const bool rakam[10][7] = {
+  {1, 1, 1, 1, 1, 1, 0}, {0, 1, 1, 0, 0, 0, 0}, {1, 1, 0, 1, 1, 0, 1}, {1, 1, 1, 1, 0, 0, 1}, {0, 1, 1, 0, 0, 1, 1},
+  {1, 0, 1, 1, 0, 1, 1}, {1, 0, 1, 1, 1, 1, 1}, {1, 1, 1, 0, 0, 0, 0}, {1, 1, 1, 1, 1, 1, 1}, {1, 1, 1, 1, 0, 1, 1}
+};
+
+void setup() {
+  for (int i = 0; i < 7; i++) pinMode(segment[i], OUTPUT);
+}
+
+void loop() {
+  for (int n = 0; n < 10; n++) {
+    for (int i = 0; i < 7; i++) digitalWrite(segment[i], rakam[n][i]);
+    delay(600);
+  }
+}
+`,
+    micropython: `# Ortak katotlu 7 segment gösterge. Segmentler a-g sırasıyla GPIO 4, 5, 6, 7, 15, 16, 17.
+from machine import Pin
+import time
+
+segment = [Pin(n, Pin.OUT) for n in (4, 5, 6, 7, 15, 16, 17)]
+
+# her rakam için a b c d e f g
+rakam = ["1111110", "0110000", "1101101", "1111001", "0110011",
+         "1011011", "1011111", "1110000", "1111111", "1111011"]
+
+while True:
+    for desen in rakam:
+        for pin, bit in zip(segment, desen):
+            pin.value(bit == "1")
+        time.sleep(0.6)
+`,
+  },
+  {
+    id: 'motor',
+    name: 'Motor + MOSFET',
+    circuit: {
+      parts: [board(), breadboard(), onBoard('q1', 'mosfet', 20, 'e'), at('m1', 'motor', 30 * P, 9 * P)],
+      wires: [
+        wire('esp:G14', 'bb:a.20', GREEN),
+        wire('m1:+', 'esp:5V', RED),
+        wire('m1:-', 'bb:a.21', BLUE),
+        wire('bb:a.22', 'bb:tn.22', BLACK),
+        wire('bb:tn.25', 'esp:GND4', BLACK),
+      ],
+    },
+    arduino: `// Motor bir GPIO'nun verebileceğinden çok akım çeker, bu yüzden MOSFET anahtarlıyor:
+// 5V -> motor -> MOSFET (drain-source) -> GND, gate GPIO 14'te. PWM ile hız ayarlanır.
+
+const int MOTOR = 14;
+
+void setup() {}
+
+void loop() {
+  for (int hiz = 0; hiz <= 255; hiz += 5) { analogWrite(MOTOR, hiz); delay(40); }
+  delay(1000);
+  for (int hiz = 255; hiz >= 0; hiz -= 5) { analogWrite(MOTOR, hiz); delay(40); }
+  delay(1000);
+}
+`,
+    micropython: `# Motor bir GPIO'nun verebileceğinden çok akım çeker, bu yüzden MOSFET anahtarlıyor:
+# 5V -> motor -> MOSFET (drain-source) -> GND, gate GPIO 14'te. PWM ile hız ayarlanır.
+from machine import Pin, PWM
+import time
+
+motor = PWM(Pin(14), freq=1000, duty_u16=0)
+
+while True:
+    for hiz in range(0, 256, 5):
+        motor.duty_u16(hiz * 257)
+        time.sleep_ms(40)
+    time.sleep(1)
+    for hiz in range(255, -1, -5):
+        motor.duty_u16(hiz * 257)
+        time.sleep_ms(40)
     time.sleep(1)
 `,
   },

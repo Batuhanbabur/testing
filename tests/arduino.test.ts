@@ -2,15 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { HW } from '../src/sim/hw';
 import { makeRuntime, requiredNames, runSketch, SketchError } from '../src/sim/arduino/runtime';
 import { transpile } from '../src/sim/arduino/transpile';
-import { F_LEVEL, F_MODE, F_PWM_DUTY, F_PWM_FREQ, F_IN_MV, F_IN_DIG, NEO, SAB_CELLS, pinCell } from '../src/sim/shared';
+import { DEV_DHT, DEV_ECHO, DEV_I2C, F_DEV, F_DEV_A, F_DEV_B, F_LEVEL, F_MODE, F_PWM_DUTY, F_PWM_FREQ, F_IN_MV, F_IN_DIG, NEO, SAB_CELLS, pinCell } from '../src/sim/shared';
 
 function rig() {
   const sab = new SharedArrayBuffer(SAB_CELLS * 4);
   let out = '';
+  const dev = new Map<string, any>();
   const hw = new HW(sab, (m) => {
     if (m.type === 'serial') out += m.text;
+    if (m.type === 'dev') dev.set(m.key, m.data);
   });
-  return { hw, mem: new Int32Array(sab), out: () => (hw.flush(), out) };
+  return { hw, dev, mem: new Int32Array(sab), out: () => (hw.flush(), out) };
 }
 
 function run(code: string, loops = 1, prep?: (mem: Int32Array) => void) {
@@ -135,6 +137,58 @@ describe('arduino runtime', () => {
       },
     );
     expect(text.trim().split('\n')).toEqual(['1', '2048']);
+  });
+
+  it('talks to sensors, pixels and displays through the library classes', () => {
+    const { text, dev } = run(
+      `#include <DHT.h>
+       #include <Adafruit_NeoPixel.h>
+       #include <Adafruit_SSD1306.h>
+       #include <LiquidCrystal_I2C.h>
+       DHT dht(4, DHT22);
+       DHT bos(6, DHT22);
+       Adafruit_NeoPixel strip(3, 5, NEO_GRB + NEO_KHZ800);
+       Adafruit_SSD1306 oled(128, 64, &Wire, -1);
+       LiquidCrystal_I2C lcd(0x27, 16, 2);
+       void setup() {
+         dht.begin();
+         Serial.println(dht.readTemperature(), 1);
+         Serial.println(isnan(bos.readHumidity()) ? "yok" : "var");
+         long us = pulseIn(7, HIGH);
+         Serial.println(us * 0.0343 / 2, 0);
+         strip.begin();
+         strip.setPixelColor(1, strip.Color(255, 0, 128));
+         strip.setPixelColor(2, 10, 20, 30);
+         strip.show();
+         if (!oled.begin(SSD1306_SWITCHCAPVCC, 0x3C)) { Serial.println("oled yok"); }
+         oled.clearDisplay();
+         oled.setTextColor(SSD1306_WHITE);
+         oled.setCursor(0, 0);
+         oled.print("A");
+         oled.display();
+         lcd.init();
+         lcd.backlight();
+         lcd.setCursor(2, 1);
+         lcd.print(3.14159, 2);
+       }
+       void loop() {}`,
+      1,
+      (mem) => {
+        mem[pinCell(4, F_DEV)] = DEV_DHT;
+        mem[pinCell(4, F_DEV_A)] = 235;
+        mem[pinCell(4, F_DEV_B)] = 400;
+        mem[pinCell(7, F_DEV)] = DEV_ECHO;
+        mem[pinCell(7, F_DEV_A)] = 1000; // 100 cm
+        mem[pinCell(8, F_DEV)] = DEV_I2C;
+        mem[pinCell(8, F_DEV_A)] = 0x3c;
+        mem[pinCell(8, F_DEV_B)] = 9;
+      },
+    );
+    expect(text.trim().split('\n')).toEqual(['23.5', 'yok', '100']);
+    expect([...dev.get('px:5').px]).toEqual([0, 0, 0, 255, 0, 128, 10, 20, 30]);
+    // 'A' = 7E 11 11 11 7E in the top-left corner of the framebuffer
+    expect([...dev.get('oled:8').fb.slice(0, 5)]).toEqual([0x7e, 0x11, 0x11, 0x11, 0x7e]);
+    expect(dev.get('lcd:8')).toMatchObject({ rows: ['                ', '  3.14          '], bl: true, scl: 9 });
   });
 
   it('reports compile errors with a line', () => {

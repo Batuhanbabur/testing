@@ -9,7 +9,8 @@
 //    by how long it lasts, which gives correct LED dimming.
 import { VDD } from '../sim/shared';
 import { toWorld, type Circuit, type Part } from './model';
-import { PARTS, type El } from './parts';
+import { PARTS } from './library';
+import type { El } from './parts';
 
 export interface GpioDrive {
   mode: number; // MODE_* from shared.ts
@@ -42,6 +43,8 @@ export interface Solved {
   gpio: { mv: number; floating: boolean }[];
   warnings: Warning[];
   sameNet(a: [string, string], b: [string, string]): boolean;
+  /** number of the GPIO wired to this pin, or -1 */
+  gpioAt(part: string, pin: string): number;
 }
 
 const G_MIN = 1e-10;
@@ -182,16 +185,29 @@ export function solve(c: Circuit, version: number, gpio: GpioDrive[] | null): So
   // --- elements
   const res: [number, number, number][] = []; // a, b, conductance
   const leds: { a: number; c: number; vf: number; key: string; part: string }[] = [];
+  const mos: { g: number; d: number; s: number; key: string }[] = [];
+  const outs: Source[] = [];
+  const r33 = board ? root(board.id, '3V3a') : -3;
+  const r5 = board ? root(board.id, '5V') : -3;
   for (const part of c.parts) {
     const els: El[] = PARTS[part.type]?.elements?.(part) ?? [];
     for (const e of els) {
       if (e.t === 'R') res.push([node(part.id, e.a), node(part.id, e.b), 1 / Math.max(e.r, 1e-3)]);
-      else leds.push({ a: node(part.id, e.a), c: node(part.id, e.c), vf: e.vf, key: `${part.id}:${e.key}`, part: part.id });
+      else if (e.t === 'D') leds.push({ a: node(part.id, e.a), c: node(part.id, e.c), vf: e.vf, key: `${part.id}:${e.key}`, part: part.id });
+      else if (e.t === 'M') mos.push({ g: node(part.id, e.g), d: node(part.id, e.d), s: node(part.id, e.s), key: `${part.id}:${e.key}` });
+      else {
+        // a module output only drives when the module is powered from a rail
+        const vr = root(part.id, e.vcc);
+        const rail = vr === r33 ? VDD : vr === r5 ? 5 : 0;
+        if (rail && root(part.id, e.gnd) === gndRoot)
+          outs.push({ n: node(part.id, e.a), g: 1 / e.rs, v: e.v ?? (e.ratio ?? 0) * rail, tag: `m:${part.id}:${e.a}` });
+      }
     }
   }
 
   const warnings: Warning[] = [];
-  const sources: Source[] = [];
+  const sources: Source[] = outs;
+  const gpioByRoot = new Map<number, number>();
   const gpioNode: number[] = [];
   let anyPwm: Pwm | null = null;
   const pwmByRoot = new Map<number, Pwm>();
@@ -206,6 +222,7 @@ export function solve(c: Circuit, version: number, gpio: GpioDrive[] | null): So
       const num = Number(pin.id.slice(1));
       const n = node(board.id, pin.id);
       gpioNode[num] = n;
+      if (!gpioByRoot.has(root(board.id, pin.id))) gpioByRoot.set(root(board.id, pin.id), num);
       const d = gpio?.[num];
       if (!d) continue;
       if (d.mode === 1) {
@@ -235,6 +252,7 @@ export function solve(c: Circuit, version: number, gpio: GpioDrive[] | null): So
   const ledI = new Map<string, number>();
   const srcI = new Map<string, number>();
   const on = leds.map((l) => ledStates.get(l.key) ?? false);
+  const mon = mos.map((m) => ledStates.get(m.key) ?? false);
 
   for (let ph = 0; ph + 1 < bounds.length; ph++) {
     const weight = bounds[ph + 1] - bounds[ph];
@@ -265,8 +283,20 @@ export function solve(c: Circuit, version: number, gpio: GpioDrive[] | null): So
         if (l.a >= 0) A[l.a * w + n] += l.vf * g;
         if (l.c >= 0) A[l.c * w + n] -= l.vf * g;
       });
+      mos.forEach((m, i) => {
+        stamp(m.d, m.s, mon[i] ? 20 : 1e-9);
+        stamp(m.g, m.s, 1e-6);
+      });
       if (n) gauss(A, n, x);
       let changed = false;
+      mos.forEach((m, i) => {
+        const vgs = (m.g >= 0 ? x[m.g] : 0) - (m.s >= 0 ? x[m.s] : 0);
+        const want = mon[i] ? vgs > 1.5 : vgs > 2;
+        if (want !== mon[i]) {
+          mon[i] = want;
+          changed = true;
+        }
+      });
       leds.forEach((l, i) => {
         const vd = (l.a >= 0 ? x[l.a] : 0) - (l.c >= 0 ? x[l.c] : 0);
         const want = on[i] ? vd - l.vf > -1e-9 : vd > l.vf + 1e-6;
@@ -290,6 +320,7 @@ export function solve(c: Circuit, version: number, gpio: GpioDrive[] | null): So
     });
   }
   leds.forEach((l, i) => ledStates.set(l.key, on[i]));
+  mos.forEach((m, i) => ledStates.set(m.key, mon[i]));
 
   // --- which nodes are actually driven (reachable from a source or ground)?
   const driven = new Uint8Array(n);
@@ -304,6 +335,10 @@ export function solve(c: Circuit, version: number, gpio: GpioDrive[] | null): So
   };
   for (const [a, b] of res) link(a, b);
   leds.forEach((l, i) => on[i] && link(l.a, l.c));
+  mos.forEach((m, i) => {
+    link(m.g, m.s);
+    if (mon[i]) link(m.d, m.s);
+  });
   for (const s of sources) if (s.n >= 0) queue.push(s.n);
   while (queue.length) {
     const k = queue.pop()!;
@@ -374,6 +409,7 @@ export function solve(c: Circuit, version: number, gpio: GpioDrive[] | null): So
     anyPwm,
     gpio: gpioOut,
     warnings,
+    gpioAt: (part, pin) => gpioByRoot.get(root(part, pin)) ?? -1,
     sameNet: (a, b) => root(a[0], a[1]) === root(b[0], b[1]) && root(a[0], a[1]) >= 0,
   };
 }

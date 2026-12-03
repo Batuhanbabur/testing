@@ -1,7 +1,7 @@
 // Worker-side view of the virtual ESP32-S3: pin registers in shared memory,
 // blocking sleep, serial buffering. Used by both language runtimes.
 import {
-  ADC_MAX, CTL, FRAME, F_IN_DIG, F_IN_MV, F_LEVEL, F_MODE, F_PWM_DUTY, F_PWM_FREQ, F_WAS_READ,
+  ADC_MAX, CTL, DEV_DHT, DEV_ECHO, DEV_I2C, FRAME, F_DEV, F_DEV_A, F_DEV_B, F_IN_DIG, F_IN_MV, F_LEVEL, F_MODE, F_PWM_DUTY, F_PWM_FREQ, F_WAS_READ,
   MODE_INPUT, MODE_OUTPUT, NEO, RGB_PIN, RX_BASE, RX_HEAD, RX_SIZE, RX_TAIL, pinCell,
   type WorkerOut,
 } from './shared';
@@ -127,6 +127,40 @@ export class HW {
     if (pin !== RGB_PIN) return; // only the onboard pixel is modelled
     const c = (v: number) => Math.max(0, Math.min(255, v | 0));
     Atomics.store(this.mem, NEO, (c(r) << 16) | (c(g) << 8) | c(b));
+  }
+
+  // ---- sensors and bus devices the circuit has wired to a pin
+  private dev(pin: number, kind: number): { a: number; b: number } | null {
+    this.alive();
+    if (pin < 0 || pin > 48 || Atomics.load(this.mem, pinCell(pin, F_DEV)) !== kind) return null;
+    return { a: Atomics.load(this.mem, pinCell(pin, F_DEV_A)), b: Atomics.load(this.mem, pinCell(pin, F_DEV_B)) };
+  }
+
+  /** DHT reading in °C and %, or null when no powered sensor is on the pin. */
+  dht(pin: number): { t: number; h: number } | null {
+    const d = this.dev(pin, DEV_DHT);
+    return d && { t: d.a / 10, h: d.b / 10 };
+  }
+
+  /** Echo pulse length of an HC-SR04 in microseconds (0 = no sensor). Blocks for as long as the pulse. */
+  echoUs(pin: number): number {
+    const d = this.dev(pin, DEV_ECHO);
+    if (!d) return 0;
+    const us = Math.round((d.a / 10) * 58.3);
+    this.sleep(us / 1000);
+    return us;
+  }
+
+  /** Is an I2C device wired to these pins? Returns its address or 0. */
+  i2c(sda: number, scl: number): number {
+    const d = this.dev(sda, DEV_I2C);
+    return d && d.b === scl ? d.a : 0;
+  }
+
+  /** Send display/pixel data to the circuit. */
+  send(key: string, data: unknown) {
+    this.alive();
+    this.post({ type: 'dev', key, data });
   }
 
   toneFor(pin: number, ms: number) {

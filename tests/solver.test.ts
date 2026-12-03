@@ -85,6 +85,27 @@ describe('solver', () => {
     expect(run(c2, drive({ 4: { mode: 1, level: 1 } })).warnings.some((w) => /aşırı akım/.test(w.text))).toBe(true);
   });
 
+  it('lets a MOSFET switch a motor from the 5 V rail, and drives module outputs only when powered', () => {
+    const c: Circuit = {
+      parts: [esp, part('q', 'mosfet', 400, 300), part('m', 'motor', 600, 300), part('t', 'tmp36', 800, 300, { temp: 25 })],
+      wires: [
+        wire('esp:G14', 'q:G'), wire('q:S', 'esp:GND1'), wire('m:-', 'q:D'), wire('m:+', 'esp:5V'),
+        wire('t:OUT', 'esp:G1'), wire('t:GND', 'esp:GND2'),
+      ],
+    };
+    const off = run(c, drive({ 14: { mode: 1, level: 0 } }));
+    expect(Math.abs(off.v('m', '+') - off.v('m', '-'))).toBeLessThan(0.01);
+    expect(off.gpio[1].mv).toBe(0); // TMP36 has no supply yet
+    const on = run(c, drive({ 14: { mode: 1, level: 1 } }));
+    expect(on.v('m', '+') - on.v('m', '-')).toBeGreaterThan(4.9);
+    expect(on.warnings).toEqual([]);
+    c.wires.push(wire('t:VCC', 'esp:3V3a'));
+    const s = run(c, drive({}));
+    expect(s.gpio[1].mv).toBeGreaterThan(740);
+    expect(s.gpio[1].mv).toBeLessThan(760);
+    expect(s.gpioAt('t', 'OUT')).toBe(1);
+  });
+
   it('mixes an RGB LED with different duties and exposes PWM to a servo', () => {
     const c: Circuit = {
       parts: [esp, part('rgb', 'rgbled', 400, 300), part('sv', 'servo', 600, 300)],

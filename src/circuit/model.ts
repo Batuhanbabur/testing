@@ -30,7 +30,7 @@ export interface Circuit {
   wires: Wire[];
 }
 
-export const WIRE_COLORS = ['#e5484d', '#2f9e5b', '#3b82f6', '#f2b233', '#f97316', '#a855f7', '#e8e8e8', '#2b2f36'];
+export const WIRE_COLORS = ['#e5484d', '#2f9e5b', '#3b82f6', '#f2b233', '#f97316', '#a855f7', '#e8e8e8', '#3b414a'];
 
 let seq = 0;
 export const newId = (prefix: string) => `${prefix}${Date.now().toString(36)}${(seq++).toString(36)}`;

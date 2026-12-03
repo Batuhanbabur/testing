@@ -38,9 +38,33 @@ Cross-Origin-Embedder-Policy: require-corp
 - **Tak:** bir parçanın bacağını breadboard deliğine ya da başka bir pinin üstüne bırak.
   Aynı noktadaki pinler bağlı sayılır; yeşil halka bağlantıyı gösterir.
   Breadboard'u taşıyınca üstüne takılı parçalar da onunla gelir.
-- **Etkileşim:** butona bas, potansiyometreyi çevir, anahtara tıkla; LDR'nin ışığı seçince çıkan panelden ayarlanır.
+- **Etkileşim:** butona bas, potansiyometreyi çevir, joystick çubuğunu sürükle, anahtara ya da PIR kubbesine tıkla.
+  Sensör değerleri (sıcaklık, nem, mesafe, ışık) parçayı seçince çıkan panelden ayarlanır.
 - Boş alanı sürükleyerek kaydır, fare tekerleğiyle yakınlaş.
 - Devre ve kod tarayıcıda (localStorage) saklanır.
+
+## Parçalar
+
+| Grup | Parçalar |
+|---|---|
+| Temel | breadboard, direnç, LED, RGB LED |
+| Giriş | buton, sürgülü anahtar, potansiyometre, joystick |
+| Sensör | LDR, NTC termistör, TMP36, DHT22, HC-SR04, PIR, toprak nem sensörü |
+| Ekran ve ışık | OLED (SSD1306), LCD 16×2 (I2C), 7 segment, 10'lu LED çubuk, NeoPixel halka ve şerit |
+| Hareket ve ses | servo, DC motor, N-MOSFET, röle modülü, buzzer |
+
+Modüller için kod tarafında şunlar var:
+
+| Parça | Arduino C++ | MicroPython |
+|---|---|---|
+| DHT22 | `DHT` (`readTemperature`, `readHumidity`) | `dht.DHT22` |
+| HC-SR04 | `pulseIn` | `machine.time_pulse_us` |
+| NeoPixel | `Adafruit_NeoPixel` | `neopixel.NeoPixel` |
+| OLED | `Adafruit_SSD1306` (metin, çizgi, dikdörtgen, daire) | `ssd1306.SSD1306_I2C` + `machine.I2C` |
+| LCD 16×2 | `LiquidCrystal_I2C` | `i2c_lcd.I2cLcd` |
+| Servo | `Servo` (ESP32Servo) | `machine.PWM` (50 Hz) |
+
+I2C için varsayılan pinler SDA = GPIO 8, SCL = GPIO 9.
 
 ## Neyi simüle ediyor, neyi etmiyor
 
@@ -48,9 +72,10 @@ Bu bir **davranış simülatörü**: gerçek ESP32 makine kodu çalıştırmaz.
 
 | | Nasıl çalışıyor |
 |---|---|
-| Arduino C++ | Kod, tarayıcıda JavaScript'e çevrilir. Desteklenen: değişkenler, diziler, fonksiyonlar, `if/for/while/switch`, `enum`, `#define` sabitleri, `String`, `Serial`, `pinMode/digitalWrite/digitalRead`, `analogRead/analogWrite`, `ledc*`, `tone`, `millis`, `delay`, `map`, `Servo` (ESP32Servo), `rgbLedWrite`. Desteklenmeyen: işaretçiler, `struct`/`class`, kesmeler, harici kütüphaneler. |
-| MicroPython | Gerçek MicroPython yorumlayıcısı (WebAssembly) çalışır. `machine.Pin`, `PWM`, `ADC`, `neopixel` (kart üstü LED) ve `time` sanal karta bağlıdır. `I2C`, `SPI`, `UART`, `Timer`, `Pin.irq` henüz yok. |
-| Devre | Dirençler, LED'ler, gerilim bölücüler ve PWM gerçek değerleriyle çözülür (LED akımı, ADC gerilimi). Kısa devre, dirençsiz LED, 3.3 V üstü GPIO girişi ve boşta okunan pin için uyarı verir. Kondansatör/bobin gibi zamana bağlı elemanlar yok. |
+| Arduino C++ | Kod, tarayıcıda JavaScript'e çevrilir. Desteklenen: değişkenler, diziler, fonksiyonlar, `if/for/while/switch`, `enum`, `#define` sabitleri, `String`, `Serial`, `pinMode/digitalWrite/digitalRead`, `analogRead/analogWrite`, `ledc*`, `tone`, `millis`, `delay`, `map`, `rgbLedWrite` ve yukarıdaki kütüphane sınıfları. Desteklenmeyen: işaretçiler, `struct`/`class` tanımı, kesmeler, listede olmayan kütüphaneler. |
+| MicroPython | Gerçek MicroPython yorumlayıcısı (WebAssembly) çalışır. `machine.Pin`, `PWM`, `ADC`, `I2C`, `neopixel`, `dht`, `ssd1306`, `i2c_lcd` ve `time` sanal karta bağlıdır. `SPI`, `UART`, `Timer`, `Pin.irq` henüz yok. |
+| Devre | Dirençler, LED'ler, gerilim bölücüler, MOSFET anahtarlama ve PWM gerçek değerleriyle çözülür (LED akımı, ADC gerilimi). Kısa devre, dirençsiz LED, 3.3 V üstü GPIO girişi ve boşta okunan pin için uyarı verir. Kondansatör/bobin gibi zamana bağlı elemanlar yok. |
+| Sensörler ve ekranlar | Protokol düzeyinde değil, davranış düzeyinde: DHT22 ya da HC-SR04 doğru pine bağlı ve beslenmişse kütüphane çağrısı ayarlanan değeri döndürür. OLED'de Arduino tarafı 5×7 yazı tipini kullanır; `Adafruit_GFX`'in tamamı yok. Bir I2C hattında aynı türden tek ekran desteklenir. |
 
 Zamanlama gerçek saate göredir, ama devre ekran yenilemesiyle (saniyede ~60 kez)
 çözülür; mikrosaniye hassasiyeti gerektiren işler (ör. yazılımla üretilen
@@ -59,14 +84,18 @@ protokoller) doğru sonuç vermez.
 ## Kod yapısı
 
 ```
-src/sim/arduino/   Arduino C++ -> JS çevirici ve Arduino API'si
-src/sim/micropython/  machine / neopixel / time modülleri
-src/sim/           işçi, paylaşılan bellek düzeni, çalıştırıcı
-src/circuit/       parça kütüphanesi, devre modeli, çözücü
-src/ui/            tezgâh (SVG editör), kod editörü, ses
-src/examples.ts    hazır devreler
-tests/             çevirici ve çözücü testleri
+src/sim/arduino/      Arduino C++ -> JS çevirici, Arduino API'si ve kütüphane sınıfları
+src/sim/micropython/  machine / neopixel / dht / ssd1306 / i2c_lcd modülleri
+src/sim/              işçi, paylaşılan bellek düzeni, ekran modelleri, çalıştırıcı
+src/circuit/iso.ts    izometrik çizim araçları (kutu, silindir, yüzey)
+src/circuit/parts.ts  kart, breadboard ve temel parçalar
+src/circuit/modules.ts  sensör, ekran ve motor modülleri
+src/circuit/solver.ts devre çözücü
+src/ui/               tezgâh (SVG editör), kod editörü, ses
+src/examples.ts       hazır devreler
+tests/                çevirici ve çözücü testleri
 ```
 
-Yeni parça eklemek için `src/circuit/parts.ts` içine bir tanım yazmak yeterli:
-pinler, çizim, elektriksel model (`elements`) ve canlı görünüm (`update`).
+Yeni parça eklemek için `src/circuit/modules.ts` içine bir tanım yazıp
+`src/circuit/library.ts` içindeki listeye eklemek yeterli: pinler, izometrik çizim
+(`svg`), elektriksel model (`elements`) ve canlı görünüm (`update`).

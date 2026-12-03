@@ -1,9 +1,10 @@
 // The Arduino API offered to transpiled sketches (ESP32 Arduino core flavour).
+import { CharLcd, Gfx } from '../devices';
 import { HW, HwError, Stopped } from '../hw';
 import {
-  MODE_INPUT, MODE_INPUT_PULLDOWN, MODE_INPUT_PULLUP, MODE_OUTPUT, RGB_PIN,
+  I2C_SCL, I2C_SDA, MODE_INPUT, MODE_INPUT_PULLDOWN, MODE_INPUT_PULLUP, MODE_OUTPUT, RGB_PIN,
 } from '../shared';
-import { API_CONSTS, API_FUNCS, CompileError, transpile } from './transpile';
+import { API_CONSTS, API_FUNCS, CLASSES, CompileError, transpile } from './transpile';
 
 const BUILTIN = 97; // LED_BUILTIN / RGB_BUILTIN on the S3 DevKitC (48 + SOC_GPIO_PIN_COUNT)
 
@@ -97,6 +98,224 @@ export function makeRuntime(hw: HW) {
     }
   }
 
+  // ---- I2C bus and the libraries that sit on it
+  const Wire = {
+    sda: I2C_SDA,
+    scl: I2C_SCL,
+    begin(sda?: number, scl?: number) {
+      if (sda !== undefined && scl !== undefined) {
+        this.sda = hw.check(sda);
+        this.scl = hw.check(scl);
+      }
+      return true;
+    },
+    setClock() {},
+    end() {},
+  };
+
+  class DHT {
+    constructor(private pin = -1, _type = 22) {}
+    begin() {}
+    readTemperature(fahrenheit = false) {
+      const d = hw.dht(this.pin);
+      return d ? (fahrenheit ? d.t * 1.8 + 32 : d.t) : NaN;
+    }
+    readHumidity() {
+      return hw.dht(this.pin)?.h ?? NaN;
+    }
+    computeHeatIndex(t: number, _h: number) {
+      return t;
+    }
+  }
+
+  class Adafruit_NeoPixel {
+    private px: Uint8Array;
+    private bright = 255;
+    constructor(private n = 0, private pin = -1, _type = 0) {
+      this.px = new Uint8Array(Math.max(0, n) * 3);
+    }
+    begin() {
+      if (this.pin !== RGB_PIN) hw.setMode(this.pin, MODE_OUTPUT);
+    }
+    numPixels() {
+      return this.n;
+    }
+    Color(r: number, g: number, b: number) {
+      return ((r & 255) << 16) | ((g & 255) << 8) | (b & 255);
+    }
+    ColorHSV(hue: number, sat = 255, val = 255) {
+      const h = (((hue % 65536) + 65536) % 65536) / 65536 * 6;
+      const c = (val * sat) / 255;
+      const x = c * (1 - Math.abs((h % 2) - 1));
+      const m = val - c;
+      const [r, g, b] = h < 1 ? [c, x, 0] : h < 2 ? [x, c, 0] : h < 3 ? [0, c, x] : h < 4 ? [0, x, c] : h < 5 ? [x, 0, c] : [c, 0, x];
+      return this.Color(Math.round(r + m), Math.round(g + m), Math.round(b + m));
+    }
+    gamma32(c: number) {
+      return c;
+    }
+    setPixelColor(i: number, r: number, g?: number, b?: number) {
+      if (i < 0 || i >= this.n) return;
+      if (g === undefined) [r, g, b] = [(r >> 16) & 255, (r >> 8) & 255, r & 255];
+      this.px.set([r, g, b ?? 0], i * 3);
+    }
+    getPixelColor(i: number) {
+      return i < 0 || i >= this.n ? 0 : this.Color(this.px[i * 3], this.px[i * 3 + 1], this.px[i * 3 + 2]);
+    }
+    fill(c = 0, first = 0, count = 0) {
+      const end = count ? Math.min(this.n, first + count) : this.n;
+      for (let i = first; i < end; i++) this.setPixelColor(i, c);
+    }
+    clear() {
+      this.px.fill(0);
+    }
+    setBrightness(b: number) {
+      this.bright = Math.max(0, Math.min(255, b));
+    }
+    getBrightness() {
+      return this.bright;
+    }
+    show() {
+      const out = this.px.map((v) => (v * this.bright) / 255);
+      if (this.pin === RGB_PIN) hw.neo(RGB_PIN, out[0], out[1], out[2]);
+      hw.send(`px:${this.pin}`, { px: out });
+    }
+  }
+
+  class Adafruit_SSD1306 {
+    private g: Gfx;
+    private ok = false;
+    constructor(w = 128, h = 64, _wire?: unknown, _rst?: number) {
+      this.g = new Gfx(w, h);
+    }
+    begin(_vcc?: number, _addr?: number) {
+      this.ok = hw.i2c(Wire.sda, Wire.scl) !== 0;
+      return this.ok;
+    }
+    display() {
+      if (hw.i2c(Wire.sda, Wire.scl)) hw.send(`oled:${Wire.sda}`, { fb: this.g.fb.slice(), scl: Wire.scl });
+    }
+    clearDisplay() {
+      this.g.clear();
+      this.g.cx = this.g.cy = 0;
+    }
+    fillScreen(c: number) {
+      this.g.fillRect(0, 0, this.g.w, this.g.h, c);
+    }
+    invertDisplay() {}
+    dim() {}
+    setRotation() {}
+    width() {
+      return this.g.w;
+    }
+    height() {
+      return this.g.h;
+    }
+    getCursorX() {
+      return this.g.cx;
+    }
+    getCursorY() {
+      return this.g.cy;
+    }
+    setCursor(x: number, y: number) {
+      this.g.cx = x | 0;
+      this.g.cy = y | 0;
+    }
+    setTextSize(s: number) {
+      this.g.size = Math.max(1, s | 0);
+    }
+    setTextColor(c: number, bg?: number) {
+      this.g.fg = c;
+      this.g.bg = bg ?? -1;
+    }
+    setTextWrap(w: boolean) {
+      this.g.wrap = !!w;
+    }
+    print(v: unknown, fmt?: number, ty = 'num') {
+      this.g.write(fmtVal(v, fmt, ty));
+    }
+    println(v: unknown, fmt?: number, ty = 'num') {
+      this.g.write(fmtVal(v, fmt, ty) + '\n');
+    }
+    drawPixel(x: number, y: number, c: number) {
+      this.g.pixel(x, y, c);
+    }
+    drawLine(x0: number, y0: number, x1: number, y1: number, c: number) {
+      this.g.line(x0, y0, x1, y1, c);
+    }
+    drawFastHLine(x: number, y: number, w: number, c: number) {
+      this.g.fillRect(x, y, w, 1, c);
+    }
+    drawFastVLine(x: number, y: number, h: number, c: number) {
+      this.g.fillRect(x, y, 1, h, c);
+    }
+    drawRect(x: number, y: number, w: number, h: number, c: number) {
+      this.g.rect(x, y, w, h, c);
+    }
+    fillRect(x: number, y: number, w: number, h: number, c: number) {
+      this.g.fillRect(x, y, w, h, c);
+    }
+    drawCircle(x: number, y: number, r: number, c: number) {
+      this.g.circle(x, y, r, c);
+    }
+    fillCircle(x: number, y: number, r: number, c: number) {
+      this.g.circle(x, y, r, c, true);
+    }
+  }
+
+  class LiquidCrystal_I2C {
+    private lcd: CharLcd;
+    private on = false;
+    constructor(_addr = 0x27, cols = 16, rows = 2) {
+      this.lcd = new CharLcd(cols, rows);
+    }
+    private push() {
+      if (this.on && hw.i2c(Wire.sda, Wire.scl)) this.lcd.send(hw, Wire.sda, Wire.scl);
+    }
+    init() {
+      this.on = true;
+      this.push();
+    }
+    begin() {
+      this.init();
+    }
+    backlight() {
+      this.lcd.bl = true;
+      this.push();
+    }
+    noBacklight() {
+      this.lcd.bl = false;
+      this.push();
+    }
+    clear() {
+      this.lcd.clear();
+      this.push();
+    }
+    home() {
+      this.lcd.setCursor(0, 0);
+    }
+    setCursor(col: number, row: number) {
+      this.lcd.setCursor(col, row);
+    }
+    print(v: unknown, fmt?: number, ty = 'num') {
+      this.lcd.write(fmtVal(v, fmt, ty));
+      this.push();
+    }
+    println(v: unknown, fmt?: number, ty = 'num') {
+      this.print(v, fmt, ty);
+    }
+    write(v: number | string) {
+      this.lcd.write(typeof v === 'string' ? v : String.fromCharCode(v));
+      this.push();
+    }
+    display() {}
+    noDisplay() {}
+    cursor() {}
+    noCursor() {}
+    blink() {}
+    noBlink() {}
+  }
+
   const readLine = (until: number) => {
     let s = '';
     const deadline = hw.now() + 1000;
@@ -149,7 +368,11 @@ export function makeRuntime(hw: HW) {
     HIGH: 1, LOW: 0, INPUT: MODE_INPUT, OUTPUT: MODE_OUTPUT, INPUT_PULLUP: MODE_INPUT_PULLUP,
     INPUT_PULLDOWN: MODE_INPUT_PULLDOWN, LED_BUILTIN: BUILTIN, RGB_BUILTIN: BUILTIN, RGB_BRIGHTNESS: 64,
     PI: Math.PI, HALF_PI: Math.PI / 2, TWO_PI: Math.PI * 2, HEX: 16, DEC: 10, BIN: 2, OCT: 8,
-    Serial, Servo,
+    Serial, Servo, Wire, DHT, Adafruit_NeoPixel, Adafruit_SSD1306, LiquidCrystal_I2C,
+    SDA: I2C_SDA, SCL: I2C_SCL, DHT11: 11, DHT22: 22, DHT21: 21,
+    NEO_GRB: 0, NEO_RGB: 0, NEO_RGBW: 0, NEO_KHZ800: 0, NEO_KHZ400: 0,
+    SSD1306_SWITCHCAPVCC: 2, SSD1306_WHITE: 1, SSD1306_BLACK: 0, SSD1306_INVERSE: 2, WHITE: 1, BLACK: 0,
+    pulseIn: (pin: number, _level?: number, _timeout?: number) => hw.echoUs(pin),
 
     pinMode(pin: number, mode: number) {
       if (!isBuiltin(pin)) hw.setMode(pin, mode);
@@ -277,7 +500,7 @@ export function makeRuntime(hw: HW) {
 }
 
 /** Names the transpiler assumes exist; checked by the tests. */
-export const requiredNames = [...Object.keys(API_FUNCS), ...Object.keys(API_CONSTS)];
+export const requiredNames = [...Object.keys(API_FUNCS), ...Object.keys(API_CONSTS), ...Object.keys(CLASSES)];
 
 export class SketchError extends Error {
   constructor(msg: string, public line?: number) {

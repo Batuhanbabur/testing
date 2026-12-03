@@ -1,6 +1,7 @@
 import './styles.css';
 import { WIRE_COLORS, type Circuit } from './circuit/model';
-import { PALETTE, PARTS, fmtOhm, type Live } from './circuit/parts';
+import { PALETTE, PARTS, screenBounds } from './circuit/library';
+import { fmtOhm, type Device, type Live } from './circuit/parts';
 import { solve } from './circuit/solver';
 import { EXAMPLES } from './examples';
 import { Runner, type RunState } from './sim/runner';
@@ -159,18 +160,22 @@ exampleSel.addEventListener('change', () => {
 
 // ------------------------------------------------------------ palette
 const palette = $('palette');
-for (const type of PALETTE) {
-  const def = PARTS[type];
-  const [x, y, w, h] = def.box;
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'part-btn';
-  btn.innerHTML = `<svg viewBox="${x - 2} ${y - 2} ${w + 4} ${h + 4}" aria-hidden="true">${def.svg({ id: '', type, x: 0, y: 0, rot: 0, props: { ...def.defaults } })}</svg><span><b>${def.label}</b><small>${def.hint}</small></span>`;
-  btn.addEventListener('click', () => {
-    editor.addPart(type);
-    markCustom();
-  });
-  palette.appendChild(btn);
+for (const group of PALETTE) {
+  palette.appendChild(Object.assign(document.createElement('h3'), { textContent: group.title }));
+  for (const type of group.types) {
+    const def = PARTS[type];
+    const sample = { id: '', type, x: 0, y: 0, rot: 0 as const, props: { ...def.defaults } };
+    const [x0, y0, x1, y1] = screenBounds(sample);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'part-btn';
+    btn.innerHTML = `<svg viewBox="${x0} ${y0} ${x1 - x0} ${y1 - y0}" aria-hidden="true">${def.svg(sample)}</svg><span><b>${def.label}</b><small>${def.hint}</small></span>`;
+    btn.addEventListener('click', () => {
+      editor.addPart(type);
+      markCustom();
+    });
+    palette.appendChild(btn);
+  }
 }
 
 function markCustom() {
@@ -218,13 +223,20 @@ function renderInspector() {
         markCustom();
       });
     } else {
-      const range = el('input', { id: `prop-${f.key}`, type: 'range', min: '0', max: '1', step: '0.01', value: String(part.props[f.key]) }, label);
-      range.addEventListener('input', () => editor.setProp(part, f.key, Number(range.value), false));
+      const fmt = (v: number) => (f.unit ? `${v} ${f.unit}` : `%${Math.round(v * 100)}`);
+      const wrap = el('span', { className: 'range' }, label);
+      const range = el('input', { id: `prop-${f.key}`, type: 'range', min: String(f.min ?? 0), max: String(f.max ?? 1), step: String(f.step ?? 0.01), value: String(part.props[f.key]) }, wrap);
+      const out = el('output', { textContent: fmt(Number(part.props[f.key])) }, wrap);
+      range.addEventListener('input', () => {
+        editor.setProp(part, f.key, Number(range.value), false);
+        out.textContent = fmt(Number(range.value));
+      });
       range.addEventListener('change', () => editor.setProp(part, f.key, Number(range.value)));
     }
   }
   if (part.type === 'resistor') el('small', { textContent: `Renk bantları ${fmtOhm(Number(part.props.ohms))} değerini gösterir.` });
-  if (part.type === 'esp32s3') el('small', { textContent: 'ADC: GPIO 1-20 · Kart üstü RGB LED: GPIO 48 · GPIO çıkışı 3.3 V' });
+  if (part.type === 'esp32s3') el('small', { textContent: 'ADC: GPIO 1-20 · I2C: SDA 8, SCL 9 · Kart üstü RGB LED: GPIO 48 · GPIO çıkışı 3.3 V' });
+  if (def.hint && part.type !== 'esp32s3') el('small', { textContent: def.hint });
   const row = el('div', { className: 'row' });
   if (def.rotatable !== false) {
     const rot = el('button', { type: 'button', textContent: 'Döndür (R)' }, row);
@@ -281,6 +293,12 @@ function frame(now: number) {
   const gpio = runner.gpio();
   const solved = solve(editor.circuit, editor.version, gpio);
   runner.writeInputs(solved.gpio);
+  const devices: Device[] = [];
+  for (const part of editor.circuit.parts) {
+    const list = PARTS[part.type].devices?.(part, solved);
+    if (list) devices.push(...list);
+  }
+  runner.writeDevices(devices);
 
   warned.clear();
   for (const w of solved.warnings) if (w.part) warned.add(w.part);
@@ -290,6 +308,7 @@ function frame(now: number) {
     running: runner.state === 'running',
     dt,
     tone: (id, f) => buzzers.tone(id, f),
+    dev: runner.dev,
     warned,
   };
   editor.updateLive(live);

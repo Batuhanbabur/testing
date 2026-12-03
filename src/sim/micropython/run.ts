@@ -1,3 +1,4 @@
+import { Ssd1306Wire } from '../devices';
 import { HW } from '../hw';
 import { PY_FILES } from './pylib';
 
@@ -8,7 +9,41 @@ export class PyError extends Error {
 }
 
 export function hwModule(hw: HW) {
+  const px: number[] = [];
+  const lcdRows: string[] = [];
+  const oleds = new Map<number, Ssd1306Wire>();
+  let bus = { sda: -1, scl: -1, addr: 0, bytes: [] as number[] };
   return {
+    px_set(i: number, r: number, g: number, b: number) {
+      px[i * 3] = r;
+      px[i * 3 + 1] = g;
+      px[i * 3 + 2] = b;
+    },
+    px_show: (pin: number, n: number) => hw.send(`px:${pin}`, { px: Uint8Array.from(px.slice(0, n * 3)) }),
+    dht_ok: (p: number) => (hw.dht(p) ? 1 : 0),
+    dht_t: (p: number) => hw.dht(p)?.t ?? 0,
+    dht_h: (p: number) => hw.dht(p)?.h ?? 0,
+    pulse_us: (p: number) => hw.echoUs(p),
+    i2c_addr: (sda: number, scl: number) => hw.i2c(sda, scl),
+    i2c_begin(sda: number, scl: number, addr: number) {
+      bus = { sda, scl, addr, bytes: [] };
+      return hw.i2c(sda, scl) ? 1 : 0;
+    },
+    i2c_byte(b: number) {
+      bus.bytes.push(b & 255);
+    },
+    i2c_end() {
+      if (bus.addr !== 0x3c && bus.addr !== 0x3d) return;
+      let dev = oleds.get(bus.sda);
+      if (!dev) oleds.set(bus.sda, (dev = new Ssd1306Wire()));
+      if (dev.transaction(bus.bytes)) hw.send(`oled:${bus.sda}`, { fb: dev.fb.slice(), scl: bus.scl });
+    },
+    lcd_row(i: number, text: string) {
+      lcdRows[i] = String(text);
+    },
+    lcd_show: (sda: number, scl: number, n: number, bl: number) => {
+      if (hw.i2c(sda, scl)) hw.send(`lcd:${sda}`, { rows: lcdRows.slice(0, n), bl: !!bl, scl });
+    },
     check: (p: number) => hw.check(p),
     mode: (p: number, m: number) => hw.setMode(p, m),
     write: (p: number, v: number) => hw.write(p, v),
