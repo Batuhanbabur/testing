@@ -14,8 +14,8 @@ const BB_X = -4 * P;
 const BB_Y = 14 * P;
 const ROW: Record<string, number> = { a: 3, b: 4, c: 5, d: 6, e: 7, f: 10, g: 11, h: 12, i: 13, j: 14 };
 
-const board = (): Part => ({ id: 'esp', type: 'esp32s3', x: 0, y: 0, rot: 0, props: {} });
-const breadboard = (): Part => ({ id: 'bb', type: 'breadboard', x: BB_X, y: BB_Y, rot: 0, props: {} });
+export const board = (): Part => ({ id: 'esp', type: 'esp32s3', x: 0, y: 0, rot: 0, props: {} });
+export const breadboard = (): Part => ({ id: 'bb', type: 'breadboard', x: BB_X, y: BB_Y, rot: 0, props: {} });
 /** A part whose first pin goes into breadboard hole (col, row); col is 0-based. */
 const onBoard = (id: string, type: string, col: number, row: string, props = {}, rot: Rot = 0): Part => ({
   id, type, x: BB_X + col * P, y: BB_Y + ROW[row] * P, rot, props,
@@ -36,11 +36,11 @@ const YELLOW = '#f2b233';
 const ORANGE = '#f97316';
 
 // LED on GPIO 4 with a 220 Ω resistor to the − rail, rail to GND.
-const ledParts = (color = 'red'): Part[] => [
+export const ledParts = (color = 'red'): Part[] => [
   onBoard('led', 'led', 7, 'd', { color }),
   onBoard('r1', 'resistor', 8, 'e', { ohms: 220 }),
 ];
-const ledWires = (): Wire[] => [
+export const ledWires = (): Wire[] => [
   wire('esp:G4', 'bb:a.7', GREEN),
   wire('bb:a.12', 'bb:tn.12', BLACK),
   wire('bb:tn.25', 'esp:GND4', BLACK),

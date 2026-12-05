@@ -5,6 +5,7 @@ import { fmtOhm, type Device, type Live } from './circuit/parts';
 import { readings } from './circuit/readings';
 import { solve } from './circuit/solver';
 import { EXAMPLES } from './examples';
+import { LESSONS, type Lesson } from './lessons';
 import { download, exportMarkdown } from './export';
 import { SHARE_PREFIX, decodeShare, encodeShare } from './share';
 import { Runner, type RunState } from './sim/runner';
@@ -19,6 +20,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const STORE = 'esp32s3-tezgah/v1';
 
 interface Saved {
+  lesson?: { id: string; step: number } | null;
   top?: boolean;
   circuit: Circuit;
   code: Record<Lang, string>;
@@ -33,8 +35,9 @@ function loadSaved(): Saved {
   } catch {
     /* fall through to the default */
   }
-  const ex = EXAMPLES.find((e) => e.id === 'knob')!;
-  return { circuit: ex.circuit, code: { arduino: ex.arduino, micropython: ex.micropython }, lang: 'arduino', example: ex.id };
+  // first visit: start with the first lesson
+  const l = LESSONS[0];
+  return { circuit: l.circuit, code: { arduino: l.arduino, micropython: l.micropython }, lang: 'arduino', example: `lesson:${l.id}`, lesson: { id: l.id, step: 0 } };
 }
 
 const state = loadSaved();
@@ -90,6 +93,7 @@ function print(text: string, cls?: string) {
 function clearSerial() {
   serial.textContent = '';
   serialChars = 0;
+  serialTail = '';
   plotter.clear();
 }
 
@@ -184,7 +188,9 @@ function toast(text: string) {
   toastTimer = window.setTimeout(() => (el.hidden = true), 3200);
 }
 
+let serialTail = '';
 runner.onSerial = (t) => {
+  serialTail = (serialTail + t).slice(-2000);
   print(t);
   plotter.feed(t);
 };
@@ -248,19 +254,90 @@ for (const b of langButtons) b.addEventListener('click', () => setLang(b.dataset
 
 const exampleSel = $<HTMLSelectElement>('examples');
 exampleSel.innerHTML =
-  '<option value="">Kendi devrem</option>' + EXAMPLES.map((e) => `<option value="${e.id}">${e.name}</option>`).join('');
+  '<option value="">Kendi devrem</option>' +
+  `<optgroup label="Dersler">${LESSONS.map((l) => `<option value="lesson:${l.id}">${l.title}</option>`).join('')}</optgroup>` +
+  `<optgroup label="Örnekler">${EXAMPLES.map((e) => `<option value="${e.id}">${e.name}</option>`).join('')}</optgroup>`;
 exampleSel.value = state.example;
 exampleSel.addEventListener('change', () => {
-  const ex = EXAMPLES.find((e) => e.id === exampleSel.value);
+  const value = exampleSel.value;
+  const lesson = value.startsWith('lesson:') ? LESSONS.find((l) => l.id === value.slice(7)) : undefined;
+  if (lesson) return startLesson(lesson);
+  const ex = EXAMPLES.find((e) => e.id === value);
   if (!ex) return;
   runner.stop();
   clearSerial();
   state.example = ex.id;
+  state.lesson = null;
+  renderLesson();
   state.code = { arduino: ex.arduino, micropython: ex.micropython };
   editor.load(ex.circuit, true);
   editor.fit();
   setLang(state.lang);
 });
+
+// ------------------------------------------------------------ lessons
+const lessonBox = $('lesson');
+let lessonMemo: Record<string, any> = {};
+const currentLesson = () => LESSONS.find((l) => l.id === state.lesson?.id);
+
+function startLesson(lesson: Lesson) {
+  runner.stop();
+  clearSerial();
+  state.example = `lesson:${lesson.id}`;
+  exampleSel.value = state.example;
+  state.lesson = { id: lesson.id, step: 0 };
+  lessonMemo = {};
+  state.code = { arduino: lesson.arduino, micropython: lesson.micropython };
+  editor.load(lesson.circuit, true);
+  setLang(state.lang);
+  renderLesson();
+  editor.fit();
+}
+
+function renderLesson() {
+  const lesson = currentLesson();
+  lessonBox.hidden = !lesson;
+  editor.rightInset = lesson && window.innerWidth > 900 ? 340 : 0;
+  lessonBox.textContent = '';
+  if (!lesson || !state.lesson) return;
+  const add = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown>, parent: HTMLElement) =>
+    parent.appendChild(Object.assign(document.createElement(tag), props)) as HTMLElementTagNameMap[K];
+  const head = add('header', {}, lessonBox);
+  add('h3', { textContent: lesson.title }, head);
+  add('button', { type: 'button', className: 'link', textContent: 'Dersi kapat' }, head).addEventListener('click', () => {
+    state.lesson = null;
+    renderLesson();
+    save();
+  });
+  const list = add('ol', {}, lessonBox);
+  lesson.steps.forEach((step, i) => {
+    const li = add('li', { className: i < state.lesson!.step ? 'done' : i === state.lesson!.step ? 'now' : '' }, list);
+    li.dataset.n = String(i + 1);
+    const body = add('div', { textContent: step.text }, li);
+    if (i === state.lesson!.step && step.hint) add('small', { textContent: step.hint }, body);
+  });
+  if (state.lesson.step >= lesson.steps.length) {
+    add('p', { className: 'outro', textContent: lesson.outro }, lessonBox);
+    const next = LESSONS[LESSONS.indexOf(lesson) + 1];
+    const row = add('div', { className: 'row' }, lessonBox);
+    if (next) add('button', { type: 'button', className: 'primary', textContent: `Sıradaki: ${next.title}` }, row).addEventListener('click', () => startLesson(next));
+  }
+}
+
+/** Advance the lesson when the live circuit satisfies the current step. */
+function checkLesson(solved: ReturnType<typeof solve>, now: number) {
+  const lesson = currentLesson();
+  if (!lesson || !state.lesson || state.lesson.step >= lesson.steps.length) return;
+  const ok = lesson.steps[state.lesson.step].done({
+    circuit: editor.circuit, solved, running: runner.state === 'running', serial: serialTail, neo: runner.neo(), memo: lessonMemo, now,
+  });
+  if (!ok) return;
+  state.lesson.step++;
+  lessonMemo = {};
+  renderLesson();
+  save();
+  toast(state.lesson.step >= lesson.steps.length ? 'Ders tamamlandı!' : 'Adım tamam ✓');
+}
 
 // ------------------------------------------------------------ palette
 const palette = $('palette');
@@ -287,6 +364,8 @@ function buildPalette() {
 buildPalette();
 
 function markCustom() {
+  // editing during a lesson is the point of the lesson, so it stays selected
+  if (state.lesson) return;
   state.example = '';
   exampleSel.value = '';
 }
@@ -447,6 +526,7 @@ function frame(now: number) {
   // slower readouts: pin table and the selected part's measurements
   if (now - slowTick > 140) {
     slowTick = now;
+    checkLesson(solved, now);
     if (tab === 'pins') {
       const html = pinTable(gpio, solved);
       if (html !== pinsHtml) $('pins').innerHTML = pinsHtml = html;
@@ -537,6 +617,8 @@ async function openShared() {
   runner.stop();
   state.code = shared.code;
   state.example = '';
+  state.lesson = null;
+  renderLesson();
   exportSelReset();
   editor.load(shared.circuit);
   editor.fit();
@@ -554,6 +636,7 @@ setTopView(!!state.top);
 setLang(state.lang);
 renderRun('idle');
 renderInspector();
+renderLesson();
 requestAnimationFrame(() => {
   editor.fit();
   requestAnimationFrame(frame);

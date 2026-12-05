@@ -39,6 +39,8 @@ export class Editor {
   selection: Selection = null;
   onChange: () => void = () => {};
   onSelect: () => void = () => {};
+  /** width in pixels on the right of the canvas that fit() should leave free */
+  rightInset = 0;
 
   private view = { x: 80, y: 80, k: 1.4 };
   private world: SVGGElement;
@@ -59,6 +61,10 @@ export class Editor {
   private hovered: PinHit | null = null;
   private solved: Solved | null = null;
   private tipText = '';
+  /** active pointers, for two-finger pan and pinch zoom */
+  private pointers = new Map<number, { x: number; y: number }>();
+  private pinch: { d: number; wx: number; wy: number } | null = null;
+  private touch = false;
 
   constructor(private svg: SVGSVGElement, private tooltip: HTMLElement) {
     svg.innerHTML = `
@@ -283,8 +289,10 @@ export class Editor {
       x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[2]); y1 = Math.max(y1, b[3]);
     }
     const pad = 40;
-    const k = Math.max(0.5, Math.min(2.4, (r.width - pad * 2) / (x1 - x0), (r.height - pad * 2) / (y1 - y0)));
-    this.view = { k, x: (r.width - (x0 + x1) * k) / 2, y: (r.height - (y0 + y1) * k) / 2 };
+    // keep the circuit clear of anything docked on the right (the lesson card)
+    const w = Math.max(200, r.width - this.rightInset);
+    const k = Math.max(0.5, Math.min(2.4, (w - pad * 2) / (x1 - x0), (r.height - pad * 2) / (y1 - y0)));
+    this.view = { k, x: (w - (x0 + x1) * k) / 2, y: (r.height - (y0 + y1) * k) / 2 };
     this.applyView();
   }
 
@@ -504,7 +512,8 @@ export class Editor {
     for (const z of this.zLevels) {
       const [wx, wy] = this.toPlane(clientX, clientY, z);
       const hit = this.pinIndex.get(`${snap(wx)},${snap(wy)},${z}`);
-      if (hit && Math.hypot(hit.x - wx, hit.y - wy) <= PIN_RADIUS) return hit;
+      // fingers are less precise than a mouse pointer
+      if (hit && Math.hypot(hit.x - wx, hit.y - wy) <= (this.touch ? 8 : PIN_RADIUS)) return hit;
     }
     return null;
   }
@@ -568,6 +577,10 @@ export class Editor {
   private down(e: PointerEvent) {
     if (e.button === 2) return;
     this.svg.setPointerCapture(e.pointerId);
+    this.touch = e.pointerType === 'touch';
+    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this.pointers.size === 2) return this.beginPinch();
+    if (this.pinch) return;
     const [wx, wy] = this.toPlane(e.clientX, e.clientY);
     const target = e.target as Element;
 
@@ -610,6 +623,8 @@ export class Editor {
     const hit = this.pinAt(e.clientX, e.clientY);
     if (hit) {
       this.gesture = { kind: 'wire', from: hit, sx: e.clientX, sy: e.clientY, sticky: false };
+      // there is no hover on a touch screen, so name the pin when it is touched
+      if (this.touch) this.hover(hit, e);
       return;
     }
 
@@ -644,7 +659,48 @@ export class Editor {
     );
   }
 
+  /** A second finger landed: whatever the first one was doing becomes a pan/zoom instead. */
+  private beginPinch() {
+    const g = this.gesture;
+    if (g?.kind === 'drag' && g.moved) {
+      for (const it of g.items) {
+        it.part.x = it.x;
+        it.part.y = it.y;
+        this.placePart(it.part);
+      }
+      this.sortParts();
+      this.drawWires();
+      this.changed(true);
+    } else if (g?.kind === 'press') g.part.props.pressed = false;
+    else if (g?.kind === 'stick') g.part.props.x = g.part.props.y = 0.5;
+    this.gesture = null;
+    this.cancelWire();
+    this.hover(null);
+    const [a, b] = [...this.pointers.values()];
+    const r = this.svg.getBoundingClientRect();
+    const cx = (a.x + b.x) / 2 - r.left;
+    const cy = (a.y + b.y) / 2 - r.top;
+    // remember which drawing point sits under the fingers so it stays there
+    this.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, wx: (cx - this.view.x) / this.view.k, wy: (cy - this.view.y) / this.view.k };
+    this.pinchK = this.view.k;
+  }
+  private pinchK = 1;
+
+  private movePinch() {
+    const [a, b] = [...this.pointers.values()];
+    if (!this.pinch || !b) return;
+    const r = this.svg.getBoundingClientRect();
+    const k = Math.max(0.4, Math.min(4, (this.pinchK * Math.hypot(a.x - b.x, a.y - b.y)) / this.pinch.d));
+    this.view.k = k;
+    this.view.x = (a.x + b.x) / 2 - r.left - this.pinch.wx * k;
+    this.view.y = (a.y + b.y) / 2 - r.top - this.pinch.wy * k;
+    this.applyView();
+  }
+
   private move(e: PointerEvent) {
+    if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this.pinch) return this.movePinch();
+    this.touch = e.pointerType === 'touch';
     const [wx, wy] = this.toPlane(e.clientX, e.clientY);
     const g = this.gesture;
     if (!g) {
@@ -694,6 +750,13 @@ export class Editor {
   }
 
   private up(e: PointerEvent) {
+    this.pointers.delete(e.pointerId);
+    if (this.pinch) {
+      if (this.pointers.size < 2) this.pinch = null;
+      // the finger that stays down must not start dragging things
+      return;
+    }
+    if (this.touch) this.hover(null);
     const g = this.gesture;
     if (!g) return;
     switch (g.kind) {

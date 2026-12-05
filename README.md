@@ -42,8 +42,27 @@ Cross-Origin-Embedder-Policy: require-corp
   Sensör değerleri (sıcaklık, nem, mesafe, ışık) parçayı seçince çıkan panelden ayarlanır.
 - **Görünüm:** araç çubuğundaki *Kuşbakışı* düğmesi (ya da `V`) izometrik görünümle tam tepeden görünüm arasında geçer.
   Tepeden bakınca pin etiketleri ve breadboard delikleri daha rahat okunur.
-- Boş alanı sürükleyerek kaydır, fare tekerleğiyle yakınlaş.
+- Boş alanı sürükleyerek kaydır, fare tekerleğiyle yakınlaş. Dokunmatik ekranda iki parmakla kaydırıp yakınlaştır; kablo için önce bir pine, sonra diğerine dokun.
 - Devre ve kod tarayıcıda (localStorage) saklanır.
+
+## Dersler
+
+Örnekler listesinin başında dört kısa ders var (karta merhaba, ilk LED devresi, buton okuma, potansiyometre ile analog okuma). Her adım canlı devreye bakarak kendini kontrol eder; doğru bağlantıyı kurunca ya da kod beklenen şeyi yapınca sıradaki adıma geçer. İlk kez açan kişi birinci dersle başlar.
+
+## Wi-Fi ve internet
+
+- Wi-Fi **simüle edilir**: her ağ adı ve şifre kabul edilir, bağlantı bir saniye kadar sonra kurulur, kart `192.168.1.42` adresini alır.
+- HTTP istekleri **gerçektir** ama tarayıcı üzerinden gider. Bu yüzden yalnızca tarayıcıdan gelen isteklere izin veren (CORS) `https://` adresleri çalışır; çoğu açık JSON servisi böyledir. Gerçek kartta bu kısıt yoktur.
+- Kod bir web sunucusu açarsa sayfası **Web** sekmesinde görünür; sayfadaki bağlantılar ve formlar karta gider.
+- Wi-Fi açıkken ADC2 pinlerinden (GPIO 11-20) analog okuma gerçek kartta olduğu gibi 0 döner.
+- Saat bilgisayarının saatidir; `configTime` / `getLocalTime` ve `ntptime` yalnızca Wi-Fi bağlıyken çalışır.
+
+| | Arduino C++ | MicroPython |
+|---|---|---|
+| Bağlantı | `WiFi.begin`, `WiFi.status`, `WiFi.localIP` | `network.WLAN` |
+| İstek | `HTTPClient` (`GET`, `POST`, `getString`) | `urequests` / `requests` |
+| Sunucu | `WebServer` (`on`, `send`, `arg`, `handleClient`) | `socket` (`bind`, `listen`, `accept`, `recv`, `send`) |
+| Saat | `configTime`, `getLocalTime`, `struct tm` | `time.localtime`, `ntptime` |
 
 ## Hata ayıklama ve gerçek karta taşıma
 
@@ -83,8 +102,9 @@ Bu bir **davranış simülatörü**: gerçek ESP32 makine kodu çalıştırmaz.
 
 | | Nasıl çalışıyor |
 |---|---|
-| Arduino C++ | Kod, tarayıcıda JavaScript'e çevrilir. Desteklenen: değişkenler, diziler, fonksiyonlar, `if/for/while/switch`, `enum`, `#define` sabitleri, `String`, `Serial`, `pinMode/digitalWrite/digitalRead`, `analogRead/analogWrite`, `ledc*`, `tone`, `millis`, `delay`, `map`, `rgbLedWrite` ve yukarıdaki kütüphane sınıfları. Desteklenmeyen: işaretçiler, `struct`/`class` tanımı, kesmeler, listede olmayan kütüphaneler. |
-| MicroPython | Gerçek MicroPython yorumlayıcısı (WebAssembly) çalışır. `machine.Pin`, `PWM`, `ADC`, `I2C`, `neopixel`, `dht`, `ssd1306`, `i2c_lcd` ve `time` sanal karta bağlıdır. `SPI`, `UART`, `Timer`, `Pin.irq` henüz yok. |
+| Arduino C++ | Kod, tarayıcıda JavaScript'e çevrilir. Desteklenen: değişkenler, diziler, fonksiyonlar, `struct` ve `typedef struct`, `if/for/while/switch`, `enum`, `#define` sabitleri, `String`, `sprintf`, `Serial`, pin fonksiyonları, `analogRead/analogWrite`, `ledc*`, `tone`, `millis`, `attachInterrupt` ve yukarıdaki kütüphane sınıfları. Desteklenmeyen: genel işaretçiler, `class` tanımı, donanım zamanlayıcıları (`hw_timer_t`), listede olmayan kütüphaneler (ör. ArduinoJson). |
+| MicroPython | Gerçek MicroPython yorumlayıcısı (WebAssembly) çalışır. `machine.Pin` (`irq` dahil), `PWM`, `ADC`, `I2C`, `Timer`, `neopixel`, `dht`, `ssd1306`, `i2c_lcd`, `network`, `urequests`, `socket` (yalnızca sunucu) ve `time` sanal karta bağlıdır. `SPI`, `UART`, `asyncio` ile donanım, Bluetooth yok. |
+| Kesmeler ve zamanlayıcılar | Gerçek kesme değil: giriş pinleri saniyede ~60 kez denetlenir, o yüzden çok kısa darbeler kaçar. MicroPython'da kesme ve `Timer` yalnızca program `time.sleep*` ile beklerken çalışır. |
 | Devre | Dirençler, LED'ler, gerilim bölücüler, MOSFET anahtarlama ve PWM gerçek değerleriyle çözülür (LED akımı, ADC gerilimi). Kısa devre, dirençsiz LED, 3.3 V üstü GPIO girişi ve boşta okunan pin için uyarı verir. Kondansatör/bobin gibi zamana bağlı elemanlar yok. |
 | Sensörler ve ekranlar | Protokol düzeyinde değil, davranış düzeyinde: DHT22 ya da HC-SR04 doğru pine bağlı ve beslenmişse kütüphane çağrısı ayarlanan değeri döndürür. OLED'de Arduino tarafı 5×7 yazı tipini kullanır; `Adafruit_GFX`'in tamamı yok. Bir I2C hattında aynı türden tek ekran desteklenir. |
 
