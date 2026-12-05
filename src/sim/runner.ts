@@ -2,7 +2,7 @@
 // pin state with them through shared memory.
 import type { GpioDrive } from '../circuit/solver';
 import {
-  CTL, FRAME, F_DEV, F_DEV_A, F_DEV_B, F_IN_DIG, F_IN_MV, F_LEVEL, F_MODE, F_PWM_DUTY, F_PWM_FREQ, F_WAS_READ, NEO, PIN_COUNT,
+  CTL, FRAME, WEB_BASE, WEB_LEN, WEB_MAX, WIFI, F_DEV, F_DEV_A, F_DEV_B, F_IN_DIG, F_IN_MV, F_LEVEL, F_MODE, F_PWM_DUTY, F_PWM_FREQ, F_WAS_READ, NEO, PIN_COUNT,
   RX_BASE, RX_HEAD, RX_SIZE, SAB_CELLS, pinCell,
   type Lang, type WorkerIn, type WorkerOut,
 } from './shared';
@@ -120,6 +120,20 @@ export class Runner {
       Atomics.store(mem, pinCell(d.gpio, F_DEV_B), d.b);
     }
     for (let p = 0; p < PIN_COUNT; p++) Atomics.store(mem, pinCell(p, F_DEV), kinds[p]);
+  }
+
+  /** 0 off, 2 connecting, 1 connected */
+  wifi() {
+    return this.mem && this.state !== 'idle' ? Atomics.load(this.mem, WIFI) : 0;
+  }
+
+  /** Hand a request line such as "GET /led?on=1" to the program's web server. */
+  webRequest(line: string) {
+    const mem = this.mem;
+    if (!mem) return;
+    const text = line.slice(0, WEB_MAX);
+    for (let i = 0; i < text.length; i++) Atomics.store(mem, WEB_BASE + i, text.charCodeAt(i));
+    Atomics.store(mem, WEB_LEN, text.length);
   }
 
   neo() {

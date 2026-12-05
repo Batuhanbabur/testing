@@ -3,6 +3,43 @@
 
 const machine = `
 import _hw
+import time as _t
+
+# Pin interrupts and timers have no real hardware behind them here: they are
+# checked whenever the program sleeps (time.sleep*, machine.idle).
+_irqs = []
+_timers = []
+_busy = False
+
+def _poll():
+    global _busy
+    if _busy:
+        return
+    _busy = True
+    try:
+        for q in _irqs:
+            cur = _hw.peek(q[0]._id)
+            if cur != q[3]:
+                q[3] = cur
+                if (cur and q[1] & 1) or ((not cur) and q[1] & 2):
+                    q[2](q[0])
+        now = _t.ticks_ms()
+        for tm in _timers:
+            if tm._cb is not None and _t.ticks_diff(now, tm._next) >= 0:
+                if tm._mode == Timer.ONE_SHOT:
+                    cb = tm._cb
+                    tm._cb = None
+                    cb(tm)
+                else:
+                    tm._next = _t.ticks_add(tm._next, tm._period)
+                    if _t.ticks_diff(now, tm._next) > 0:
+                        tm._next = _t.ticks_add(now, tm._period)
+                    tm._cb(tm)
+    finally:
+        _busy = False
+
+def _watch():
+    _t._hook = _poll if (_irqs or _timers) else None
 
 def _pid(p):
     return p._id if isinstance(p, Pin) else int(p)
@@ -51,8 +88,13 @@ class Pin:
     def toggle(self):
         _hw.write(self._id, 0 if _hw.level(self._id) else 1)
 
-    def irq(self, *args, **kwargs):
-        raise NotImplementedError("Pin.irq bu simulatorde desteklenmiyor; pini dongu icinde oku")
+    def irq(self, handler=None, trigger=3, **kwargs):
+        for q in _irqs[:]:
+            if q[0]._id == self._id:
+                _irqs.remove(q)
+        if handler is not None:
+            _irqs.append([self, trigger, handler, _hw.peek(self._id)])
+        _watch()
 
     def __repr__(self):
         return "Pin(%d)" % self._id
@@ -204,7 +246,35 @@ def time_pulse_us(pin, pulse_level, timeout_us=1000000):
 
 SPI = _unsupported("SPI")
 UART = _unsupported("UART")
-Timer = _unsupported("Timer")
+class Timer:
+    ONE_SHOT = 0
+    PERIODIC = 1
+
+    def __init__(self, id=-1, **kwargs):
+        self._cb = None
+        self._mode = Timer.PERIODIC
+        self._period = 1000
+        self._next = 0
+        if kwargs:
+            self.init(**kwargs)
+
+    def init(self, *, mode=1, period=-1, freq=-1, callback=None):
+        if freq > 0:
+            period = int(1000 / freq)
+        self._mode = mode
+        self._period = max(1, int(period))
+        self._cb = callback
+        self._next = _t.ticks_add(_t.ticks_ms(), self._period)
+        if self not in _timers:
+            _timers.append(self)
+        _watch()
+
+    def deinit(self):
+        self._cb = None
+        if self in _timers:
+            _timers.remove(self)
+        _watch()
+
 RTC = _unsupported("RTC")
 
 def freq(f=None):
@@ -214,6 +284,7 @@ def unique_id():
     return b"\\x34\\x85\\x18\\x00\\x53\\x33"
 
 def idle():
+    _poll()
     _hw.sleep_ms(1)
 
 def reset():
@@ -430,17 +501,260 @@ const time = `
 from utime import *
 import _hw
 
+# set by machine while pin interrupts or timers are active
+_hook = None
+
+def _wait(ms):
+    if _hook is None:
+        _hw.sleep_ms(ms)
+        return
+    end = ticks_add(ticks_ms(), int(ms))
+    while True:
+        _hook()
+        rem = ticks_diff(end, ticks_ms())
+        if rem <= 0:
+            break
+        _hw.sleep_ms(min(rem, 5))
+
 def sleep(s):
-    _hw.sleep_ms(s * 1000)
+    _wait(s * 1000)
 
 def sleep_ms(ms):
-    _hw.sleep_ms(ms)
+    _wait(ms)
 
 def sleep_us(us):
-    _hw.sleep_ms(us / 1000)
+    _wait(us / 1000)
+`;
+
+const network = `
+import _hw
+
+STA_IF = 0
+AP_IF = 1
+STAT_IDLE = 1000
+STAT_CONNECTING = 1001
+STAT_GOT_IP = 1010
+
+class WLAN:
+    def __init__(self, interface_id=STA_IF):
+        self._active = False
+
+    def active(self, v=None):
+        if v is None:
+            return self._active
+        self._active = bool(v)
+        if not v:
+            _hw.wifi_off()
+
+    def connect(self, ssid=None, key=None, **kwargs):
+        if not self._active:
+            raise OSError("Wifi Not Started")
+        _hw.wifi_begin(ssid or "")
+
+    def disconnect(self):
+        _hw.wifi_off()
+
+    def isconnected(self):
+        return bool(_hw.wifi_ok())
+
+    def status(self, param=None):
+        if param == "rssi":
+            return -52
+        return STAT_GOT_IP if _hw.wifi_ok() else STAT_CONNECTING
+
+    def ifconfig(self, cfg=None):
+        if _hw.wifi_ok():
+            return ("192.168.1.42", "255.255.255.0", "192.168.1.1", "8.8.8.8")
+        return ("0.0.0.0", "0.0.0.0", "0.0.0.0", "0.0.0.0")
+
+    def scan(self):
+        return [(b"Simulasyon-Agi", b"\\x34\\x85\\x18\\x00\\x53\\x33", 6, -52, 3, False)]
+
+    def config(self, *args, **kwargs):
+        return ""
+`;
+
+const urequests = `
+import _hw
+import json as _json
+
+class Response:
+    def __init__(self, code, text):
+        self.status_code = code
+        self.text = text
+        self.reason = b"OK"
+        self.encoding = "utf-8"
+
+    @property
+    def content(self):
+        return bytes(self.text, "utf-8")
+
+    def json(self):
+        return _json.loads(self.text)
+
+    def close(self):
+        pass
+
+def request(method, url, data=None, json=None, headers=None, **kwargs):
+    body = ""
+    is_json = 0
+    if json is not None:
+        body = _json.dumps(json)
+        is_json = 1
+    elif data is not None:
+        body = data if isinstance(data, str) else bytes(data).decode()
+    code = _hw.http(method, url, body, is_json)
+    if code < 0:
+        raise OSError(-202)
+    return Response(code, _hw.http_body())
+
+def get(url, **kw):
+    return request("GET", url, **kw)
+
+def post(url, **kw):
+    return request("POST", url, **kw)
+
+def put(url, **kw):
+    return request("PUT", url, **kw)
+
+def delete(url, **kw):
+    return request("DELETE", url, **kw)
+
+def head(url, **kw):
+    return request("HEAD", url, **kw)
+`;
+
+const ntptime = `
+import _hw
+import time as _time
+
+host = "pool.ntp.org"
+
+def time():
+    if not _hw.wifi_ok():
+        raise OSError(110)
+    return _time.time()
+
+def settime():
+    # the simulated clock already follows your computer; this only checks the connection
+    if not _hw.wifi_ok():
+        raise OSError(110)
+`;
+
+// Just enough of the socket API for the classic MicroPython web-server loop:
+// s.bind / s.listen / conn, addr = s.accept() / conn.recv / conn.send / conn.close
+const socket = `
+import _hw
+
+AF_INET = 2
+SOCK_STREAM = 1
+SOCK_DGRAM = 2
+SOL_SOCKET = 1
+SO_REUSEADDR = 2
+
+def getaddrinfo(host, port, *args):
+    return [(AF_INET, SOCK_STREAM, 0, "", (host, port))]
+
+class _Conn:
+    def __init__(self, line):
+        self._req = (line + " HTTP/1.1\\r\\nHost: 192.168.1.42\\r\\n\\r\\n").encode()
+        self._path = line.split(" ", 1)[1].split("?")[0]
+        self._out = b""
+        self._open = True
+
+    def recv(self, n=1024):
+        data = self._req[:n]
+        self._req = self._req[n:]
+        return data
+
+    def readline(self):
+        i = self._req.find(b"\\n")
+        if i < 0:
+            i = len(self._req) - 1
+        data = self._req[:i + 1]
+        self._req = self._req[i + 1:]
+        return data
+
+    def send(self, data):
+        if isinstance(data, str):
+            data = data.encode()
+        self._out += data
+        return len(data)
+
+    sendall = send
+    write = send
+
+    def makefile(self, *args, **kwargs):
+        return self
+
+    def settimeout(self, t):
+        pass
+
+    def close(self):
+        if not self._open:
+            return
+        self._open = False
+        raw = self._out.decode()
+        code = 200
+        ctype = "text/html"
+        body = raw
+        if raw.startswith("HTTP/"):
+            head, _, body = raw.partition("\\r\\n\\r\\n")
+            if not _:
+                head, _, body = raw.partition("\\n\\n")
+            lines = head.split("\\n")
+            try:
+                code = int(lines[0].split(" ")[1])
+            except Exception:
+                pass
+            for h in lines[1:]:
+                if h.lower().startswith("content-type:"):
+                    ctype = h.split(":", 1)[1].strip()
+        _hw.web_send(self._path, code, ctype, body)
+
+class socket:
+    def __init__(self, af=AF_INET, type=SOCK_STREAM, proto=0):
+        self._timeout = None
+
+    def setsockopt(self, *args):
+        pass
+
+    def settimeout(self, t):
+        self._timeout = t
+
+    def setblocking(self, flag):
+        self._timeout = None if flag else 0
+
+    def bind(self, addr):
+        pass
+
+    def listen(self, backlog=1):
+        _hw.web_ready()
+
+    def accept(self):
+        import time
+        start = time.ticks_ms()
+        while True:
+            if _hw.web_poll():
+                return _Conn(_hw.web_line()), ("192.168.1.10", 50000)
+            if self._timeout is not None and time.ticks_diff(time.ticks_ms(), start) >= self._timeout * 1000:
+                raise OSError(110)
+            time.sleep_ms(10)
+
+    def connect(self, addr):
+        raise OSError("bu simulatorde soket ile baglanti acilamaz; HTTP icin urequests kullan")
+
+    def close(self):
+        pass
 `;
 
 export const PY_FILES: Record<string, string> = {
+  '/lib/socket.py': socket,
+  '/lib/usocket.py': 'from socket import *\n',
+  '/lib/network.py': network,
+  '/lib/urequests.py': urequests,
+  '/lib/requests.py': 'from urequests import *\n',
+  '/lib/ntptime.py': ntptime,
   '/lib/machine.py': machine,
   '/lib/neopixel.py': neopixel,
   '/lib/dht.py': dht,

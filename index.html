@@ -70,6 +70,7 @@
             <button type="button" role="tab" data-tab="serial" class="on">Seri monitör</button>
             <button type="button" role="tab" data-tab="plot">Grafik</button>
             <button type="button" role="tab" data-tab="pins">Pinler</button>
+            <button type="button" role="tab" data-tab="web">Web</button>
           </span>
           <button type="button" id="serial-clear" class="link">Temizle</button>
         </div>
@@ -87,6 +88,15 @@
           </div>
           <div class="view" data-view="pins" hidden>
             <div id="pins"></div>
+          </div>
+          <div class="view" data-view="web" hidden>
+            <form id="web-form">
+              <label for="web-path">http://192.168.1.42</label>
+              <input id="web-path" type="text" value="/" autocomplete="off" spellcheck="false" />
+              <button type="submit">Git</button>
+            </form>
+            <p id="web-empty" class="empty">Kodun bir web sunucusu açarsa (Arduino'da <code>WebServer</code>, MicroPython'da <code>socket</code>) sayfası burada görünür. Örnekler listesinde "Web sunucusu ile LED" var.</p>
+            <iframe id="web-frame" title="Kartın web sayfası" sandbox="allow-same-origin" hidden></iframe>
           </div>
         </div>
       </section>

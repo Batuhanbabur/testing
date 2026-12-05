@@ -131,12 +131,17 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 .view { height: 100%; display: flex; flex-direction: column; min-height: 0; }
 .tabs { padding: 0 12px 0 4px; }
 .tablist { display: flex; }
-.tablist button { background: none; border: 0; padding: 9px 9px 8px; color: var(--muted); font: inherit; letter-spacing: inherit; text-transform: inherit; font-weight: 650; border-bottom: 2px solid transparent; }
+.tablist button { background: none; border: 0; padding: 9px 7px 8px; color: var(--muted); font: inherit; letter-spacing: inherit; text-transform: inherit; font-weight: 650; border-bottom: 2px solid transparent; }
 .tablist button.on { color: var(--text); border-bottom-color: var(--accent); }
 #plot { flex: 1; min-height: 0; width: 100%; display: block; }
 .empty { margin: 0; padding: 14px 12px; color: var(--faint); font-size: 12px; }
 .empty code, #export-text code { font-family: var(--mono); color: var(--muted); }
 #pins { overflow: auto; height: 100%; }
+#web-form { flex: none; display: flex; align-items: center; gap: 6px; padding: 7px 12px; border-bottom: 1px solid var(--line); background: var(--panel-2); font: 12px var(--mono); color: var(--muted); }
+#web-form input { flex: 1; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: inherit; color: var(--text); }
+#web-form button { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; font-family: var(--sans); color: var(--text); }
+#web-frame { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
+#status .chip.net::before { content: ''; flex: none; align-self: center; width: 8px; height: 8px; border-radius: 50%; background: #4d9dff; }
 #pins table { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 #pins th { position: sticky; top: 0; background: #0c0f12; text-align: left; font-weight: 600; color: var(--faint); padding: 6px 12px; border-bottom: 1px solid var(--line); }
 #pins td { padding: 4px 12px; border-bottom: 1px solid #171c21; white-space: nowrap; }

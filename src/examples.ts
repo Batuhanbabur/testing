@@ -769,4 +769,229 @@ while True:
     time.sleep(1)
 `,
   },
+  {
+    id: 'http',
+    name: 'Wi-Fi: internetten veri çek',
+    circuit: { parts: [board()], wires: [] },
+    arduino: `// İstanbul'un anlık sıcaklığını internetten alır, kart LED'ini ona göre boyar.
+// Simülatörde Wi-Fi her ağ adını kabul eder; istek tarayıcın üzerinden gerçekten gider.
+#include <WiFi.h>
+#include <HTTPClient.h>
+
+const char* AG_ADI = "ev-agi";
+const char* SIFRE = "12345678";
+const char* ADRES = "https://api.open-meteo.com/v1/forecast?latitude=41.01&longitude=28.98&current=temperature_2m";
+
+void setup() {
+  Serial.begin(115200);
+  WiFi.begin(AG_ADI, SIFRE);
+  Serial.print("Baglaniyor");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(300);
+    Serial.print(".");
+  }
+  Serial.println();
+  Serial.print("IP adresi: ");
+  Serial.println(WiFi.localIP());
+  configTime(3 * 3600, 0, "pool.ntp.org");   // Türkiye saati: UTC+3
+}
+
+void loop() {
+  struct tm zaman;
+  if (getLocalTime(&zaman)) Serial.println(&zaman, "Saat %H:%M:%S");
+
+  HTTPClient http;
+  http.begin(ADRES);
+  int kod = http.GET();
+  if (kod == 200) {
+    String cevap = http.getString();
+    // cevap JSON: ... "current":{ ... "temperature_2m":17.3}
+    int yer = cevap.lastIndexOf("\\"temperature_2m\\":");
+    float sicaklik = cevap.substring(yer + 17).toFloat();
+    Serial.print("Sicaklik: ");
+    Serial.print(sicaklik, 1);
+    Serial.println(" C");
+    if (sicaklik < 15) rgbLedWrite(RGB_BUILTIN, 0, 0, 255);
+    else rgbLedWrite(RGB_BUILTIN, 255, 80, 0);
+  } else {
+    Serial.print("Istek basarisiz, kod: ");
+    Serial.println(kod);
+  }
+  http.end();
+  delay(10000);
+}
+`,
+    micropython: `# İstanbul'un anlık sıcaklığını internetten alır, kart LED'ini ona göre boyar.
+# Simülatörde Wi-Fi her ağ adını kabul eder; istek tarayıcın üzerinden gerçekten gider.
+import network, urequests, time
+from machine import Pin
+from neopixel import NeoPixel
+
+ADRES = "https://api.open-meteo.com/v1/forecast?latitude=41.01&longitude=28.98&current=temperature_2m"
+led = NeoPixel(Pin(48), 1)
+
+wlan = network.WLAN(network.STA_IF)
+wlan.active(True)
+wlan.connect("ev-agi", "12345678")
+print("Baglaniyor", end="")
+while not wlan.isconnected():
+    time.sleep(0.3)
+    print(".", end="")
+print()
+print("IP adresi:", wlan.ifconfig()[0])
+
+while True:
+    try:
+        cevap = urequests.get(ADRES)
+        sicaklik = cevap.json()["current"]["temperature_2m"]
+        cevap.close()
+        print("Sicaklik:", sicaklik, "C")
+        led[0] = (0, 0, 255) if sicaklik < 15 else (255, 80, 0)
+        led.write()
+    except OSError as hata:
+        print("Istek basarisiz:", hata)
+    time.sleep(10)
+`,
+  },
+  {
+    id: 'webserver',
+    name: 'Wi-Fi: web sunucusu ile LED',
+    circuit: { parts: [board(), breadboard(), ...ledParts('green')], wires: ledWires() },
+    arduino: `// Kart bir web sayfası sunar; sayfadaki bağlantılar LED'i açıp kapatır.
+// Çalıştırınca sağ alttaki "Web" sekmesine bak.
+#include <WiFi.h>
+#include <WebServer.h>
+
+const int LED = 4;
+WebServer server(80);
+bool yaniyor = false;
+
+void sayfa() {
+  String html = "<h1>ESP32-S3</h1><p>LED su an <b>";
+  html += yaniyor ? "ACIK" : "KAPALI";
+  html += "</b></p><p><a href=\\"/ac\\">Ac</a> | <a href=\\"/kapat\\">Kapat</a></p>";
+  server.send(200, "text/html", html);
+}
+
+void ac() {
+  yaniyor = true;
+  digitalWrite(LED, HIGH);
+  sayfa();
+}
+
+void kapat() {
+  yaniyor = false;
+  digitalWrite(LED, LOW);
+  sayfa();
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(LED, OUTPUT);
+  WiFi.begin("ev-agi", "12345678");
+  while (WiFi.status() != WL_CONNECTED) delay(300);
+  Serial.print("Sayfa adresi: http://");
+  Serial.println(WiFi.localIP());
+
+  server.on("/", sayfa);
+  server.on("/ac", ac);
+  server.on("/kapat", kapat);
+  server.begin();
+}
+
+void loop() {
+  server.handleClient();
+  delay(2);
+}
+`,
+    micropython: `# Kart bir web sayfası sunar; sayfadaki bağlantılar LED'i açıp kapatır.
+# Çalıştırınca sağ alttaki "Web" sekmesine bak.
+import network, socket, time
+from machine import Pin
+
+led = Pin(4, Pin.OUT)
+
+wlan = network.WLAN(network.STA_IF)
+wlan.active(True)
+wlan.connect("ev-agi", "12345678")
+while not wlan.isconnected():
+    time.sleep(0.3)
+print("Sayfa adresi: http://" + wlan.ifconfig()[0])
+
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.bind(("", 80))
+s.listen(1)
+
+while True:
+    baglanti, adres = s.accept()
+    istek = baglanti.recv(1024).decode()
+    yol = istek.split(" ")[1]
+    if yol == "/ac":
+        led.on()
+    elif yol == "/kapat":
+        led.off()
+    durum = "ACIK" if led.value() else "KAPALI"
+    html = "<h1>ESP32-S3</h1><p>LED su an <b>" + durum + "</b></p>"
+    html += '<p><a href="/ac">Ac</a> | <a href="/kapat">Kapat</a></p>'
+    baglanti.send("HTTP/1.1 200 OK\\r\\nContent-Type: text/html\\r\\n\\r\\n")
+    baglanti.send(html)
+    baglanti.close()
+`,
+  },
+  {
+    id: 'irq',
+    name: 'Kesme (interrupt) ile buton sayacı',
+    circuit: {
+      parts: [board(), breadboard(), onBoard('btn', 'button', 16, 'e')],
+      wires: [wire('esp:G5', 'bb:a.16', BLUE), wire('bb:a.18', 'bb:tn.18', BLACK), wire('bb:tn.25', 'esp:GND4', BLACK)],
+    },
+    arduino: `// Buton her basıldığında kesme fonksiyonu çalışır; loop() bu sırada başka iş yapabilir.
+// Simülatörde kesmeler saniyede ~60 kez denetlenir; çok hızlı darbeleri kaçırır.
+
+const int BUTON = 5;
+volatile int basma = 0;
+
+void IRAM_ATTR basildi() {
+  basma++;
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(BUTON, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(BUTON), basildi, FALLING);
+}
+
+void loop() {
+  static int onceki = 0;
+  if (basma != onceki) {
+    onceki = basma;
+    Serial.print("Basma sayisi: ");
+    Serial.println(basma);
+  }
+  delay(50);
+}
+`,
+    micropython: `# Buton her basıldığında kesme fonksiyonu çalışır; bir zamanlayıcı da her saniye rapor verir.
+# Simülatörde kesmeler ve zamanlayıcılar program time.sleep ile beklerken denetlenir.
+from machine import Pin, Timer
+import time
+
+basma = 0
+
+def basildi(pin):
+    global basma
+    basma += 1
+    print("Basma sayisi:", basma)
+
+def rapor(t):
+    print("Calisiyor, toplam:", basma)
+
+buton = Pin(5, Pin.IN, Pin.PULL_UP)
+buton.irq(handler=basildi, trigger=Pin.IRQ_FALLING)
+Timer(0).init(period=2000, mode=Timer.PERIODIC, callback=rapor)
+
+while True:
+    time.sleep(0.1)
+`,
+  },
 ];

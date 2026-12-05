@@ -191,6 +191,99 @@ describe('arduino runtime', () => {
     expect(dev.get('lcd:8')).toMatchObject({ rows: ['                ', '  3.14          '], bl: true, scl: 9 });
   });
 
+  it('supports structs, callbacks, interrupts and sprintf', () => {
+    const { text } = run(
+      `struct Nokta { int x; float y; int iz[3]; };
+       typedef struct { String ad; Nokta konum; } Robot;
+       Nokta a = {3, 1.5};
+       Nokta liste[2] = {{1, 2.5}, {7, 8.5}};
+       Robot r;
+       volatile int sayac = 0;
+       void IRAM_ATTR tikla() { sayac++; }
+       float uzaklik(Nokta p) { p.x = 100; return p.x + p.y; }
+       void tasi(Nokta &p) { p.x += 10; }
+       void setup() {
+         Nokta b = a;
+         b.x = 9;
+         a.iz[1] = 4;
+         Serial.println(a.x);
+         Serial.println(b.x + b.y);
+         Serial.println(uzaklik(a));
+         Serial.println(a.x);
+         tasi(a);
+         Serial.println(a.x);
+         Serial.println(liste[1].x + liste[1].y);
+         r.ad = "R2";
+         r.konum = a;
+         r.konum.x = 1;
+         Serial.println(r.ad + ":" + r.konum.x + ":" + a.x + ":" + a.iz[1]);
+         char buf[20];
+         sprintf(buf, "%02d:%02d", 7, 5);
+         Serial.println(buf);
+         int bayrak = 0;
+         bitSet(bayrak, 3);
+         Serial.println(bayrak);
+         pinMode(5, INPUT_PULLUP);
+         attachInterrupt(digitalPinToInterrupt(5), tikla, FALLING);
+       }
+       void loop() { delay(30); Serial.println(sayac); }`,
+      2,
+      (mem) => {
+        mem[pinCell(5, F_IN_DIG)] = 1;
+        // the "button" goes low while the sketch is waiting in delay()
+        setTimeout(() => {}, 0);
+      },
+    );
+    expect(text.trim().split('\n').slice(0, 9)).toEqual(['3', '10.50', '101.50', '3', '13', '15.50', 'R2:1:13:4', '07:05', '8']);
+  });
+
+  it('fires interrupt handlers on the edge they asked for', () => {
+    const r = rig();
+    r.mem[pinCell(5, F_IN_DIG)] = 1;
+    let calls = 0;
+    r.hw.attachIrq(5, () => calls++, 2);
+    r.hw.pollIrqs();
+    r.mem[pinCell(5, F_IN_DIG)] = 0;
+    r.hw.tick();
+    r.mem[pinCell(5, F_IN_DIG)] = 1;
+    r.hw.tick();
+    r.mem[pinCell(5, F_IN_DIG)] = 0;
+    r.hw.sleep(1);
+    expect(calls).toBe(2);
+  });
+
+  it('simulates Wi-Fi: connects after a moment, gates HTTP and time on it, blocks ADC2', () => {
+    const { text } = run(
+      `#include <WiFi.h>
+       #include <HTTPClient.h>
+       void setup() {
+         struct tm zaman;
+         configTime(3 * 3600, 0, "pool.ntp.org");
+         Serial.println(getLocalTime(&zaman) ? "saat var" : "saat yok");
+         HTTPClient http;
+         http.begin("https://example.com/");
+         Serial.println(http.GET());
+         Serial.println(analogRead(14));
+         WiFi.begin("ag", "sifre");
+         int n = 0;
+         while (WiFi.status() != WL_CONNECTED) { delay(100); n++; }
+         Serial.println(n > 5 ? "bekledi" : "hemen");
+         Serial.println(WiFi.localIP());
+         Serial.println(getLocalTime(&zaman) ? "saat var" : "saat yok");
+         Serial.println(zaman.tm_year + 1900 >= 2024 ? "yil ok" : "yil yok");
+         Serial.println(analogRead(14));
+         Serial.println(analogRead(7));
+       }
+       void loop() {}`,
+      1,
+      (mem) => {
+        mem[pinCell(14, F_IN_MV)] = 3300;
+        mem[pinCell(7, F_IN_MV)] = 3300;
+      },
+    );
+    expect(text.trim().split('\n')).toEqual(['saat yok', '-1', '4095', 'bekledi', '192.168.1.42', 'saat var', 'yil ok', '0', '4095']);
+  });
+
   it('reports compile errors with a line', () => {
     const bad = (code: string) => {
       try {
@@ -204,6 +297,7 @@ describe('arduino runtime', () => {
     expect(bad('void setup() {\n  foo(1);\n}\nvoid loop() {}').message).toMatch(/foo/);
     expect(bad('void setup() {}').message).toMatch(/loop/);
     expect(bad('int *p;\nvoid setup() {}\nvoid loop() {}').message).toMatch(/pointer/);
+    expect(bad('struct A { int x; };\nA a;\nvoid setup() { a.y = 1; }\nvoid loop() {}').message).toMatch(/alan yok/);
   });
 
   it('reports runtime errors with the sketch line', () => {

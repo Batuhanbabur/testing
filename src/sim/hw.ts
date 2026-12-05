@@ -1,7 +1,7 @@
 // Worker-side view of the virtual ESP32-S3: pin registers in shared memory,
 // blocking sleep, serial buffering. Used by both language runtimes.
 import {
-  ADC_MAX, CTL, DEV_DHT, DEV_ECHO, DEV_I2C, FRAME, F_DEV, F_DEV_A, F_DEV_B, F_IN_DIG, F_IN_MV, F_LEVEL, F_MODE, F_PWM_DUTY, F_PWM_FREQ, F_WAS_READ,
+  ADC_MAX, CTL, WIFI, DEV_DHT, DEV_ECHO, DEV_I2C, FRAME, F_DEV, F_DEV_A, F_DEV_B, F_IN_DIG, F_IN_MV, F_LEVEL, F_MODE, F_PWM_DUTY, F_PWM_FREQ, F_WAS_READ,
   MODE_INPUT, MODE_OUTPUT, NEO, RGB_PIN, RX_BASE, RX_HEAD, RX_SIZE, RX_TAIL, pinCell,
   type WorkerOut,
 } from './shared';
@@ -18,6 +18,8 @@ export class HW {
   private lastFlush = 0;
   private timers = new Map<number, number>(); // pin -> time at which its tone stops
   private ticks = 0;
+  private irqs = new Map<number, { mode: number; fn: () => void; last: number }>();
+  private inIrq = false;
 
   constructor(sab: SharedArrayBuffer, private post: (m: WorkerOut) => void, private gen = 0) {
     this.mem = new Int32Array(sab);
@@ -88,6 +90,8 @@ export class HW {
     if (pin < 1 || pin > 20)
       throw new HwError(`GPIO ${pin} analog okuyamaz. ESP32-S3'te ADC pinleri GPIO 1-20.`);
     Atomics.store(this.mem, pinCell(pin, F_WAS_READ), 2); // 2 = read as analog
+    // ADC2 is shared with the radio: with Wi-Fi up, these reads fail on real hardware
+    if (pin >= 11 && Atomics.load(this.mem, WIFI) === 1) return 0;
     return Atomics.load(this.mem, pinCell(pin, F_IN_MV));
   }
 
@@ -163,6 +167,34 @@ export class HW {
     this.post({ type: 'dev', key, data });
   }
 
+  // ---- pin interrupts, emulated by watching the input level between statements
+  /** mode: 1 rising, 2 falling, 3 change */
+  attachIrq(pin: number, fn: () => void, mode: number) {
+    this.check(pin);
+    this.irqs.set(pin, { mode, fn, last: Atomics.load(this.mem, pinCell(pin, F_IN_DIG)) });
+  }
+
+  detachIrq(pin: number) {
+    this.irqs.delete(pin);
+  }
+
+  pollIrqs() {
+    if (!this.irqs.size || this.inIrq) return;
+    for (const [pin, irq] of this.irqs) {
+      const cur = Atomics.load(this.mem, pinCell(pin, F_IN_DIG));
+      if (cur === irq.last) continue;
+      irq.last = cur;
+      if (irq.mode === 3 || (irq.mode === 1 && cur === 1) || (irq.mode === 2 && cur === 0)) {
+        this.inIrq = true;
+        try {
+          irq.fn();
+        } finally {
+          this.inIrq = false;
+        }
+      }
+    }
+  }
+
   toneFor(pin: number, ms: number) {
     this.timers.set(pin, this.now() + ms);
   }
@@ -192,8 +224,10 @@ export class HW {
     const end = this.now() + ms;
     for (;;) {
       this.service();
+      this.pollIrqs();
       let rem = end - this.now();
       if (rem <= 0) return;
+      if (this.irqs.size) rem = Math.min(rem, 4);
       for (const t of this.timers.values()) rem = Math.min(rem, Math.max(1, t - this.now()));
       if (Atomics.wait(this.mem, CTL, this.gen, rem) !== 'timed-out') this.alive();
     }
@@ -201,6 +235,7 @@ export class HW {
 
   /** Called from every loop iteration of the sketch. */
   tick() {
+    if (this.irqs.size) this.pollIrqs();
     if ((++this.ticks & 255) === 0) {
       this.alive();
       this.service();

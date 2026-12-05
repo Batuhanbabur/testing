@@ -2,13 +2,18 @@
 // the user's sketch and may block) to the main thread (which owns the circuit).
 // Everything is an Int32 cell.
 
-export const SAB_CELLS = 1024;
+export const SAB_CELLS = 2048;
 
 export const CTL = 0; // run generation; sleeping waits on it, and a change means "stop"
 export const NEO = 1; // onboard RGB LED colour, 0xRRGGBB
 export const RX_HEAD = 2; // serial RX ring: written by main
 export const RX_TAIL = 3; // serial RX ring: written by worker
 export const FRAME = 4; // incremented by main after every solved frame
+export const WIFI = 5; // 0 off, 2 connecting, 1 connected (written by worker)
+export const WEB_LEN = 6; // length of a pending HTTP request line for the sketch's web server (written by main)
+export const WEB_BASE = 1024;
+export const WEB_MAX = 1000;
+export const BOARD_IP = '192.168.1.42';
 export const RX_BASE = 700;
 export const RX_SIZE = 256;
 

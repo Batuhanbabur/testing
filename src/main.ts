@@ -107,6 +107,74 @@ for (const b of tabButtons)
   });
 let pinsHtml = '';
 
+// Web tab: a tiny browser pointed at the web server the program runs
+const webFrame = $<HTMLIFrameElement>('web-frame');
+const webPath = $<HTMLInputElement>('web-path');
+let webSeq = 0;
+let netSeq = 0;
+let webPending = 0;
+function webGo(path: string) {
+  if (!path.startsWith('/')) path = '/' + path;
+  webPath.value = path;
+  if (runner.state !== 'running') return webShow('<p>Önce kodu çalıştır.</p>');
+  runner.webRequest(`GET ${path}`);
+  webPending = performance.now();
+}
+function webShow(html: string) {
+  $('web-empty').hidden = true;
+  webFrame.hidden = false;
+  webFrame.srcdoc = html;
+}
+const escapeHtml = (t: string) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!);
+$('web-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  webGo(webPath.value.trim() || '/');
+});
+// links and forms inside the page talk to the simulated board instead of navigating away
+webFrame.addEventListener('load', () => {
+  const doc = webFrame.contentDocument;
+  if (!doc) return;
+  const local = (href: string) => {
+    const u = new URL(href, 'http://192.168.1.42/');
+    return u.host === '192.168.1.42' ? u.pathname + u.search : null;
+  };
+  doc.addEventListener('click', (e) => {
+    const a = (e.target as Element).closest?.('a[href]');
+    if (!a) return;
+    e.preventDefault();
+    const path = local(a.getAttribute('href')!);
+    if (path) webGo(path);
+  });
+  doc.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const q = new URLSearchParams(new FormData(form) as unknown as Record<string, string>).toString();
+    const path = local(form.getAttribute('action') || webPath.value.split('?')[0]);
+    if (path) webGo(path.split('?')[0] + (q ? `?${q}` : ''));
+  });
+});
+function pollNet(now: number) {
+  const web = runner.dev('web');
+  if (web && web.seq !== webSeq) {
+    webSeq = web.seq;
+    webPending = 0;
+    if (web.ready) {
+      if (tab !== 'web') toast('Kart bir web sunucusu açtı: sayfasını "Web" sekmesinde gör.');
+      webGo(webPath.value || '/');
+    } else if (/html/i.test(web.type)) webShow(web.body);
+    else webShow(`<pre style="font:13px ui-monospace,monospace;white-space:pre-wrap">${escapeHtml(web.body)}</pre>`);
+  }
+  if (webPending && now - webPending > 3000) {
+    webPending = 0;
+    webShow('<p>Kart yanıt vermedi. Sunucu başlatıldı mı, <code>server.handleClient()</code> döngüde çağrılıyor mu?</p>');
+  }
+  const net = runner.dev('net');
+  if (net && net.seq !== netSeq) {
+    netSeq = net.seq;
+    print(`\n[ağ] ${net.message}\n`, 'sys');
+  }
+}
+
 let toastTimer = 0;
 function toast(text: string) {
   const el = $('toast');
@@ -146,6 +214,9 @@ function run() {
   }
   clearSerial();
   code.markError(null);
+  webSeq = netSeq = webPending = 0;
+  webFrame.hidden = true;
+  $('web-empty').hidden = false;
   buzzers.unlock();
   state.code[state.lang] = code.get();
   runner.start(state.lang, state.code[state.lang]);
@@ -352,6 +423,10 @@ function frame(now: number) {
     if (list) devices.push(...list);
   }
   runner.writeDevices(devices);
+  if (runner.wifi() === 1 && gpio)
+    for (let n = 11; n <= 20; n++)
+      if (gpio[n].analogRead)
+        solved.warnings.unshift({ text: `Wi-Fi açıkken GPIO ${n} (ADC2) analog okunamaz, 0 döner. Analog giriş için GPIO 1-10 kullan` });
 
   lastSolved = solved;
   warned.clear();
@@ -368,6 +443,7 @@ function frame(now: number) {
   editor.updateLive(live);
 
   plotter.draw();
+  pollNet(now);
   // slower readouts: pin table and the selected part's measurements
   if (now - slowTick > 140) {
     slowTick = now;
@@ -395,12 +471,20 @@ function frame(now: number) {
     .sort((a, b) => Number(a.level === 'info') - Number(b.level === 'info'))
     .filter((w) => !seen.has(w.text) && seen.add(w.text))
     .slice(0, 4);
-  const key = `${runner.state}|${chips.map((w) => w.text).join('|')}`;
+  const wifi = runner.wifi();
+  const key = `${runner.state}|${wifi}|${chips.map((w) => w.text).join('|')}`;
   if (key !== statusKey) {
     statusKey = key;
     status.textContent = '';
     for (const w of chips)
       status.appendChild(Object.assign(document.createElement('div'), { className: `chip ${w.level === 'info' ? 'info' : 'warn'}`, textContent: w.text }));
+    if (wifi)
+      status.appendChild(
+        Object.assign(document.createElement('div'), {
+          className: 'chip net',
+          textContent: wifi === 1 ? 'Wi-Fi bağlı (simülasyon) · IP 192.168.1.42' : 'Wi-Fi bağlanıyor…',
+        }),
+      );
     const run = runner.state === 'running';
     status.appendChild(
       Object.assign(document.createElement('div'), {

@@ -1,5 +1,7 @@
 import { Ssd1306Wire } from '../devices';
 import { HW } from '../hw';
+import { Net } from '../net';
+import { F_IN_DIG, pinCell } from '../shared';
 import { PY_FILES } from './pylib';
 
 export class PyError extends Error {
@@ -13,7 +15,31 @@ export function hwModule(hw: HW) {
   const lcdRows: string[] = [];
   const oleds = new Map<number, Ssd1306Wire>();
   let bus = { sda: -1, scl: -1, addr: 0, bytes: [] as number[] };
+  const net = new Net(hw);
+  let lastBody = '';
+  let webLine = '';
   return {
+    /** input level without marking the pin as "read by the program" */
+    peek: (p: number) => (hw.alive(), Atomics.load(hw.mem, pinCell(p, F_IN_DIG))),
+    wifi_begin: (ssid: string) => net.begin(String(ssid)),
+    wifi_off: () => net.disconnect(),
+    wifi_ok: () => (net.connected() ? 1 : 0),
+    http(method: string, url: string, body: string, isJson: number) {
+      const r = net.request(String(method), String(url), body ? String(body) : undefined, isJson ? [['Content-Type', 'application/json']] : []);
+      lastBody = r.body;
+      return r.code;
+    },
+    http_body: () => lastBody,
+    web_ready: () => hw.send('web', { ready: true }),
+    web_poll() {
+      const r = net.pollRequest();
+      if (!r) return 0;
+      const q = [...r.args].map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
+      webLine = `${r.method} ${r.path}${q ? `?${q}` : ''}`;
+      return 1;
+    },
+    web_line: () => webLine,
+    web_send: (path: string, code: number, type: string, body: string) => net.respond(String(path), code, String(type), String(body)),
     px_set(i: number, r: number, g: number, b: number) {
       px[i * 3] = r;
       px[i * 3 + 1] = g;
@@ -76,6 +102,8 @@ export async function runPython(code: string, hw: HW, load: LoadMicroPython, was
     /* exists */
   }
   for (const [path, src] of Object.entries(PY_FILES)) mp.FS.writeFile(path, src);
+  // MicroPython ships its own frozen time.py, which would otherwise shadow ours
+  mp.runPython("import sys\nsys.path.insert(0, '/lib')");
   try {
     mp.runPython(code);
   } catch (e) {

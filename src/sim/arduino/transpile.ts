@@ -48,6 +48,20 @@ export const CLASSES: Record<string, Record<string, Ty>> = {
     readString: 'String', readStringUntil: 'String',
   },
   Wire: { begin: 'bool', setClock: 'void', end: 'void' },
+  WiFi: {
+    begin: 'int', status: 'int', isConnected: 'bool', localIP: 'String', RSSI: 'int', macAddress: 'String', SSID: 'String',
+    disconnect: 'bool', mode: 'bool', setSleep: 'void', reconnect: 'bool',
+  },
+  HTTPClient: {
+    begin: 'bool', GET: 'int', POST: 'int', PUT: 'int', getString: 'String', addHeader: 'void', end: 'void',
+    setTimeout: 'void', errorToString: 'String', getSize: 'int',
+  },
+  WiFiClient: { setInsecure: 'void', stop: 'void' },
+  WiFiClientSecure: { setInsecure: 'void', stop: 'void', setCACert: 'void' },
+  WebServer: {
+    on: 'void', onNotFound: 'void', begin: 'void', handleClient: 'void', send: 'void', arg: 'String', hasArg: 'bool',
+    uri: 'String', args: 'int', sendHeader: 'void',
+  },
   Servo: {
     attach: 'int', detach: 'void', write: 'void', writeMicroseconds: 'void', read: 'int',
     readMicroseconds: 'int', attached: 'bool', setPeriodHertz: 'void',
@@ -71,12 +85,12 @@ export const CLASSES: Record<string, Record<string, Ty>> = {
   },
 };
 /** Classes a sketch can declare variables of (Serial and Wire are ready-made objects). */
-const DECLARABLE = Object.keys(CLASSES).filter((c) => c !== 'Serial' && c !== 'Wire');
+const DECLARABLE = Object.keys(CLASSES).filter((c) => c !== 'Serial' && c !== 'Wire' && c !== 'WiFi');
 for (const c of DECLARABLE) TYPE_WORDS.add(c);
 
 const QUALIFIERS = new Set(['const', 'static', 'volatile', 'constexpr', 'inline', 'extern']);
 const UNSUPPORTED: Record<string, string> = {
-  struct: 'struct', class: 'class', typedef: 'typedef', template: 'template',
+  class: 'class', template: 'template',
   namespace: 'namespace', union: 'union', goto: 'goto', new: 'new', delete: 'delete',
   try: 'try/catch', throw: 'throw',
 };
@@ -102,6 +116,9 @@ export const API_FUNCS: Record<string, Ty> = {
   round: 'int', radians: 'float', degrees: 'float', isnan: 'bool',
   random: 'int', randomSeed: 'void',
   neopixelWrite: 'void', rgbLedWrite: 'void', pulseIn: 'int',
+  attachInterrupt: 'void', detachInterrupt: 'void', digitalPinToInterrupt: 'int', noInterrupts: 'void', interrupts: 'void',
+  configTime: 'void', getLocalTime: 'bool', strlen: 'int', strcmp: 'int', atoi: 'int', atof: 'float',
+  isDigit: 'bool', isAlpha: 'bool', isSpace: 'bool',
   bitRead: 'int', bit: 'int', lowByte: 'int', highByte: 'int',
 };
 
@@ -110,7 +127,10 @@ export const API_CONSTS: Record<string, Ty> = {
   LED_BUILTIN: 'int', RGB_BUILTIN: 'int', RGB_BRIGHTNESS: 'int',
   PI: 'float', HALF_PI: 'float', TWO_PI: 'float',
   HEX: 'int', DEC: 'int', BIN: 'int', OCT: 'int',
-  Serial: 'Serial', Wire: 'Wire', SDA: 'int', SCL: 'int',
+  Serial: 'Serial', Wire: 'Wire', WiFi: 'WiFi', SDA: 'int', SCL: 'int',
+  RISING: 'int', FALLING: 'int', CHANGE: 'int',
+  WL_CONNECTED: 'int', WL_DISCONNECTED: 'int', WL_IDLE_STATUS: 'int', WL_CONNECT_FAILED: 'int', WL_NO_SSID_AVAIL: 'int',
+  WIFI_STA: 'int', WIFI_AP: 'int', WIFI_OFF: 'int', HTTP_CODE_OK: 'int', HTTP_GET: 'int', HTTP_POST: 'int',
   DHT11: 'int', DHT22: 'int', DHT21: 'int', NEO_GRB: 'int', NEO_RGB: 'int', NEO_RGBW: 'int', NEO_KHZ800: 'int', NEO_KHZ400: 'int',
   SSD1306_SWITCHCAPVCC: 'int', SSD1306_WHITE: 'int', SSD1306_BLACK: 'int', SSD1306_INVERSE: 'int', WHITE: 'int', BLACK: 'int',
   ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`A${i}`, 'int'])),
@@ -264,6 +284,10 @@ class Parser {
   statics: string[] = [];
   scopes: Map<string, Sym>[] = [new Map()];
   enumTypes = new Set<string>();
+  /** struct name -> field name -> type */
+  structs = new Map<string, Map<string, Ty>>([
+    ['tm', new Map(['tm_sec', 'tm_min', 'tm_hour', 'tm_mday', 'tm_mon', 'tm_year', 'tm_wday', 'tm_yday', 'tm_isdst'].map((f) => [f, 'int']))],
+  ]);
   curRet: Ty = 'void';
   uid = 0;
 
@@ -297,7 +321,7 @@ class Parser {
     return this.toks[this.pos++].v;
   }
   isTypeStart(tok: Tok = this.t) {
-    return tok.k === 'id' && (TYPE_WORDS.has(tok.v) || QUALIFIERS.has(tok.v) || this.enumTypes.has(tok.v));
+    return tok.k === 'id' && (TYPE_WORDS.has(tok.v) || QUALIFIERS.has(tok.v) || this.enumTypes.has(tok.v) || this.structs.has(tok.v) || tok.v === 'struct');
   }
 
   // --- output helpers (keep JS lines aligned with source lines)
@@ -327,14 +351,15 @@ class Parser {
   }
 
   // --- types
-  parseType(): { ty: Ty; isStatic: boolean } {
+  parseType(): { ty: Ty; isStatic: boolean; byRef?: boolean } {
     let isStatic = false;
+    let byRef = false;
     const words: string[] = [];
     const start = this.t;
     while (this.isTypeStart()) {
       const w = this.toks[this.pos++].v;
       if (w === 'static') isStatic = true;
-      else if (!QUALIFIERS.has(w)) words.push(w);
+      else if (!QUALIFIERS.has(w) && w !== 'struct') words.push(w);
     }
     if (!words.length) this.err('Tür bekleniyordu', start);
     let ty: Ty;
@@ -344,6 +369,7 @@ class Parser {
     else if (has('bool') || has('boolean')) ty = 'bool';
     else if (has('String')) ty = 'String';
     else if (words.some((w) => DECLARABLE.includes(w))) ty = words.find((w) => DECLARABLE.includes(w))!;
+    else if (words.some((w) => this.structs.has(w))) ty = words.find((w) => this.structs.has(w))!;
     else if (has('auto')) ty = 'auto';
     else if (has('char') && !has('unsigned')) ty = 'char';
     else ty = 'int';
@@ -354,14 +380,21 @@ class Parser {
         while (this.t.k === 'id' && QUALIFIERS.has(this.t.v)) this.pos++;
       } else this.err('İşaretçiler (pointer) desteklenmiyor');
     }
-    if (this.is('&')) this.err('Referans parametreler (&) desteklenmiyor');
-    return { ty, isStatic };
+    if (this.is('&')) {
+      // a struct is handed over by reference anyway, so `Nokta &p` just works
+      if (this.structs.has(ty)) {
+        this.pos++;
+        byRef = true;
+      } else this.err('Referans parametreler (&) yalnızca struct türleri için destekleniyor');
+    }
+    return { ty, isStatic, byRef };
   }
 
   defaultFor(ty: Ty): string {
     if (ty === 'bool') return 'false';
     if (ty === 'String') return '""';
     if (DECLARABLE.includes(ty)) return `new ${ty}()`;
+    if (this.structs.has(ty)) return `${ty}$new()`;
     return '0';
   }
 
@@ -372,6 +405,8 @@ class Parser {
     }
     if (target === 'bool') return e.ty === 'bool' ? e.js : `!!(${e.js})`;
     if (target === 'String' && isNum(e.ty)) return this.toStr(e);
+    // structs are values in C: assigning or passing one copies it
+    if (this.structs.has(target) && e.ty === target) return `__copy(${e.js})`;
     return e.js;
   }
 
@@ -385,6 +420,24 @@ class Parser {
 
   // --- program
   prescan() {
+    for (let i = 0; i + 1 < this.toks.length; i++) {
+      const t = this.toks[i];
+      if (t.k !== 'id' || t.v !== 'struct') continue;
+      const n = this.toks[i + 1];
+      if (n.k === 'id' && this.is('{', this.toks[i + 2]) && !this.structs.has(n.v)) this.structs.set(n.v, new Map());
+      else if (this.is('{', n)) {
+        // typedef struct { ... } Name;
+        let d = 0;
+        for (let k = i + 1; k < this.toks.length; k++) {
+          if (this.is('{', this.toks[k])) d++;
+          else if (this.is('}', this.toks[k]) && --d === 0) {
+            const nm = this.toks[k + 1];
+            if (nm?.k === 'id' && !this.structs.has(nm.v)) this.structs.set(nm.v, new Map());
+            break;
+          }
+        }
+      }
+    }
     // Register user functions up front so they can be called before their definition.
     let depth = 0;
     for (let i = 0; i < this.toks.length; i++) {
@@ -402,7 +455,8 @@ class Parser {
         if (!tyWords.some((w) => TYPE_WORDS.has(w)) || tyWords.some((w) => DECLARABLE.includes(w))) continue;
         if (!this.looksLikeParams(i + 2)) continue;
         const tyOf = (ws: string[]): Ty =>
-          ws.includes('[') || ws.includes('*')
+          ws.some((w) => this.structs.has(w)) ? ws.find((w) => this.structs.has(w))! + (ws.includes('&') ? '&' : '')
+          : ws.includes('[') || ws.includes('*')
             ? ws.includes('char') && ws.includes('*') ? 'String' : 'arr'
             : ws.includes('void') ? 'void'
             : ws.includes('float') || ws.includes('double') ? 'float'
@@ -455,6 +509,7 @@ class Parser {
     this.checkUnsupported();
     if (this.eat(';')) return;
     if (this.is('enum')) return this.parseEnum();
+    if (this.isStructDecl()) return this.parseStruct();
     if (!this.isTypeStart()) this.err(`Beklenmeyen '${this.t.v}'`);
     const line = this.t.line;
     const { ty, isStatic } = this.parseType();
@@ -469,6 +524,65 @@ class Parser {
       this.expect(';');
       if (s) this.emit(s + ';', line);
     }
+  }
+
+  isStructDecl() {
+    if (this.is('typedef')) {
+      if (this.is('struct', this.peek())) return true;
+      this.err("'typedef' yalnızca 'typedef struct { ... } Ad;' biçiminde destekleniyor");
+    }
+    return this.is('struct') && (this.is('{', this.peek()) || this.is('{', this.peek(2)));
+  }
+
+  /** struct Ad { ... };  or  typedef struct { ... } Ad;  -> a JS factory function Ad$new() */
+  parseStruct() {
+    const line = this.t.line;
+    const isTypedef = this.eat('typedef');
+    this.expect('struct');
+    let name = this.t.k === 'id' && !this.is('{') ? this.ident() : '';
+    this.expect('{');
+    const fields = new Map<string, Ty>();
+    const inits: string[] = [];
+    while (!this.is('}')) {
+      if (this.t.k === 'eof') this.err("'}' eksik");
+      if (!this.isTypeStart()) this.err(`struct içinde yalnızca alan tanımları olabilir, '${this.t.v}' bulundu`);
+      const { ty } = this.parseType();
+      if (this.is('(', this.peek())) this.err('struct içinde fonksiyon (metot) desteklenmiyor');
+      // reuse the variable-declaration parser in a throwaway scope
+      this.scopes.push(new Map());
+      const decl = this.parseDeclarators(ty, false);
+      for (const [fname, sym] of this.scopes.pop()!) fields.set(fname, sym.ty);
+      this.expect(';');
+      inits.push(decl.replace(/^let /, ''));
+    }
+    this.expect('}');
+    if (isTypedef || (!name && this.t.k === 'id')) name = this.ident();
+    if (!name) this.err('struct için bir ad gerekli');
+    this.expect(';');
+    this.structs.set(name, fields);
+    // fields are built as locals so later defaults can refer to earlier ones, then packed into an object
+    const names = [...fields.keys()].map((f) => (JS_RESERVED.has(f) ? `${f}: ${f}$` : f));
+    this.emit(`function ${name}$new() { ${inits.length ? `let ${inits.join(', ')};` : ''} return { ${names.join(', ')} }; }`, line);
+  }
+
+  /** `{ 1, 2.5, "x" }` for a struct, in field order */
+  structInit(name: string): string {
+    const fields = [...this.structs.get(name)!];
+    this.expect('{');
+    const parts: string[] = [];
+    for (let i = 0; !this.is('}'); i++) {
+      if (i >= fields.length) this.err(`${name} yalnızca ${fields.length} alana sahip`);
+      const [fname, fty] = fields[i];
+      if (this.eat('.')) this.err('Adlandırılmış başlatıcı (.alan = değer) desteklenmiyor; değerleri sırayla yaz');
+      let value: string;
+      if (fty.endsWith('[]')) value = this.parseInitList(fty.replace(/(\[\])+$/, ''), (fty.match(/\[\]/g) ?? []).length);
+      else if (this.structs.has(fty) && this.is('{')) value = this.structInit(fty);
+      else value = this.coerce(this.parseAssign(), fty);
+      parts.push(`${fname}: ${value}`);
+      if (!this.eat(',')) break;
+    }
+    this.expect('}');
+    return `Object.assign(${name}$new(), { ${parts.join(', ')} })`;
   }
 
   /** After a '(' at top level: parameter list (function) or constructor arguments (variable)? */
@@ -506,10 +620,10 @@ class Parser {
 
   parseFunction(name: string, nameTok: Tok, ret: Ty, line: number) {
     this.expect('(');
-    const params: { name: string; ty: Ty; tok: Tok }[] = [];
+    const params: { name: string; ty: Ty; tok: Tok; byRef?: boolean }[] = [];
     if (this.is('void') && this.is(')', this.peek())) this.pos++;
     while (!this.is(')')) {
-      let { ty } = this.parseType();
+      let { ty, byRef } = this.parseType();
       const tok = this.t;
       const pname = this.t.k === 'id' ? this.ident() : `_p${params.length}`;
       while (this.eat('[')) {
@@ -518,13 +632,14 @@ class Parser {
         ty += '[]';
       }
       if (this.is('=')) this.err('Varsayılan parametre değerleri desteklenmiyor');
-      params.push({ name: pname, ty, tok });
+      params.push({ name: pname, ty, tok, byRef });
       if (!this.eat(',')) break;
     }
     this.expect(')');
     let sym = this.scopes[0].get(name);
     if (!sym) sym = this.declare(name, 'fn', nameTok);
-    sym.fn = { ret, params: params.map((p) => p.ty) };
+    // `Nokta&` marks a by-reference struct parameter, so callers do not copy the argument
+    sym.fn = { ret, params: params.map((p) => (p.byRef ? `${p.ty}&` : p.ty)) };
     if (this.eat(';')) return; // prototype
     if (!this.is('{')) this.err("Fonksiyon gövdesi için '{' bekleniyordu");
     this.scopes.push(new Map());
@@ -562,17 +677,20 @@ class Parser {
           ty = 'String';
         } else {
           if (ty === 'auto' || ty === 'void') this.err('Dizi türü geçersiz', tok);
-          const def = this.defaultFor(ty);
+          const def = `() => ${this.defaultFor(ty)}`;
           const dimList = `[${dims.map((d) => d ?? '0').join(', ')}]`;
           if (this.eat('=')) {
             const list = this.parseInitList(ty, dims.length);
-            init = `__arr(${dimList}, ${JSON.stringify(def)}, ${list})`;
+            init = `__arr(${dimList}, ${def}, ${list})`;
           } else {
             if (dims.some((d) => d === null)) this.err('Dizi boyutu gerekli', tok);
-            init = `__arr(${dimList}, ${JSON.stringify(def)})`;
+            init = `__arr(${dimList}, ${def})`;
           }
           ty = ty + '[]'.repeat(dims.length);
         }
+      } else if (this.structs.has(ty) && this.is('=') && this.is('{', this.peek())) {
+        this.pos++;
+        init = this.structInit(ty);
       } else if (this.eat('=')) {
         const e = this.parseAssign();
         if (ty === 'auto') ty = e.ty === 'auto' ? 'num' : e.ty;
@@ -608,7 +726,11 @@ class Parser {
     this.expect('{');
     const items: string[] = [];
     while (!this.is('}')) {
-      items.push(depth > 1 ? this.parseInitList(elemTy, depth - 1) : this.coerce(this.parseAssign(), elemTy));
+      items.push(
+        depth > 1 ? this.parseInitList(elemTy, depth - 1)
+        : this.structs.has(elemTy) && this.is('{') ? this.structInit(elemTy)
+        : this.coerce(this.parseAssign(), elemTy),
+      );
       if (!this.eat(',')) break;
     }
     this.expect('}');
@@ -750,6 +872,10 @@ class Parser {
         }
         case 'enum':
           return this.parseEnum();
+        case 'struct':
+        case 'typedef':
+          if (this.isStructDecl()) return this.parseStruct();
+          break;
         case 'else':
           this.err("'else' öncesinde 'if' yok");
       }
@@ -898,7 +1024,13 @@ class Parser {
             this.pos += 2;
             return { js: 'Wire', ty: 'Wire' };
           }
-          this.err('İşaretçiler (pointer) desteklenmiyor');
+          {
+            // &yapi: structs and library objects are shared by reference, which is all a pointer to one is used for
+            this.pos++;
+            const e = this.parseUnary();
+            if (this.structs.has(e.ty) || CLASSES[e.ty]) return { js: e.js, ty: e.ty };
+            this.err('İşaretçiler (pointer) yalnızca struct ve kütüphane nesneleri için destekleniyor', tok);
+          }
         case '*':
           this.err('İşaretçiler (pointer) desteklenmiyor');
         case '(':
@@ -954,7 +1086,12 @@ class Parser {
         else this.err('Bu bir dizi değil', tok);
       } else if (this.eat('.')) {
         const name = this.ident();
-        e = this.member(e, name, tok);
+        const fields = this.structs.get(e.ty);
+        if (fields) {
+          const fty = fields.get(name);
+          if (!fty) this.err(`${e.ty} içinde '${name}' adında bir alan yok`, tok);
+          e = { js: `${e.js}.${JS_RESERVED.has(name) ? name + '$' : name}`, ty: fty, lv: true };
+        } else e = this.member(e, name, tok);
       } else if (this.is('++') || this.is('--')) {
         if (!e.lv) this.err(`'${tok.v}' yalnızca değişkenlere uygulanır`);
         this.pos++;
@@ -1055,7 +1192,8 @@ class Parser {
     const sym = this.lookup(name);
     if (sym) {
       if (sym.fn) {
-        if (!this.is('(')) this.err(`'${name}' bir fonksiyon; çağırmak için () ekle`, tok);
+        // a bare function name is a callback (attachInterrupt, server.on, ...)
+        if (!this.is('(')) return { js: sym.js, ty: 'fn' };
         const args = this.parseArgs();
         if (args.length !== sym.fn.params.length)
           this.err(`${name}() ${sym.fn.params.length} parametre bekliyor, ${args.length} verildi`, tok);
@@ -1065,8 +1203,24 @@ class Parser {
       return { js: sym.js, ty: sym.ty, lv: true };
     }
     if (this.is('(')) {
-      if (name === 'attachInterrupt' || name === 'detachInterrupt')
-        this.err('Kesmeler (attachInterrupt) bu simülatörde desteklenmiyor', tok);
+      if (name === 'sprintf' || name === 'snprintf') {
+        // sprintf(buf, "fmt", ...) writes into a char array, which we keep as a String
+        const args = this.parseArgs();
+        const [dst, ...rest] = name === 'snprintf' ? [args[0], ...args.slice(2)] : args;
+        if (!dst?.lv || dst.ty !== 'String') this.err(`${name}() ilk parametresi bir char dizisi olmalı`, tok);
+        return { js: `(${dst.js} = __sprintf(${rest.map((a) => a.js).join(', ')})).length`, ty: 'int' };
+      }
+      if (name === 'bitSet' || name === 'bitClear' || name === 'bitWrite' || name === 'bitToggle') {
+        const args = this.parseArgs();
+        if (!args[0]?.lv) this.err(`${name}() ilk parametresi bir değişken olmalı`, tok);
+        const [x, n, v] = args.map((a) => a.js);
+        const js =
+          name === 'bitSet' ? `(${x} |= (1 << ${n}))`
+          : name === 'bitClear' ? `(${x} &= ~(1 << ${n}))`
+          : name === 'bitToggle' ? `(${x} ^= (1 << ${n}))`
+          : `(${x} = (${v}) ? (${x} | (1 << ${n})) : (${x} & ~(1 << ${n})))`;
+        return { js, ty: 'int' };
+      }
       if (!(name in API_FUNCS)) this.err(`Bilinmeyen fonksiyon '${name}'`, tok);
       const args = this.parseArgs();
       let ty = API_FUNCS[name];
@@ -1083,5 +1237,5 @@ export function transpile(src: string): string {
   const parser = new Parser(lex(src));
   const body = parser.parseProgram();
   // No newline before the user code: generated line N must stay source line N.
-  return `const {${[...Object.keys(API_FUNCS), ...Object.keys(API_CONSTS), ...DECLARABLE, '__tick', '__arr', '__ix', '__at', '__fmt', '__str2', '__toInt', '__toFloat', '__remove'].join(', ')}} = __rt; return (function () { ${body}\nreturn { setup, loop }; })();`;
+  return `const {${[...Object.keys(API_FUNCS), ...Object.keys(API_CONSTS), ...DECLARABLE, '__tick', '__arr', '__ix', '__at', '__fmt', '__str2', '__toInt', '__toFloat', '__remove', '__copy', '__sprintf'].join(', ')}} = __rt; const tm$new = () => ({ tm_sec: 0, tm_min: 0, tm_hour: 0, tm_mday: 1, tm_mon: 0, tm_year: 70, tm_wday: 4, tm_yday: 0, tm_isdst: 0 }); return (function () { ${body}\nreturn { setup, loop }; })();`;
 }
