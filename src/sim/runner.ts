@@ -98,7 +98,9 @@ export class Runner {
       d.level = Atomics.load(mem, pinCell(p, F_LEVEL));
       d.freq = Atomics.load(mem, pinCell(p, F_PWM_FREQ));
       d.duty = Atomics.load(mem, pinCell(p, F_PWM_DUTY));
-      d.wasRead = Atomics.load(mem, pinCell(p, F_WAS_READ)) === 1;
+      const read = Atomics.load(mem, pinCell(p, F_WAS_READ));
+      d.wasRead = read > 0;
+      d.analogRead = read === 2;
     }
     return this.drive;
   }

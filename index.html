@@ -21,6 +21,8 @@
           <select id="examples"></select>
         </label>
         <div class="spacer"></div>
+        <button type="button" id="share" class="ghost" title="Devreyi ve kodu içeren bir bağlantı kopyala">Paylaş</button>
+        <button type="button" id="export" class="ghost" title="Gerçek karta taşımak için kod ve bağlantı listesi">Dışa aktar</button>
         <div class="seg" id="lang" role="group" aria-label="Programlama dili">
           <button type="button" data-lang="arduino">Arduino C++</button>
           <button type="button" data-lang="micropython">MicroPython</button>
@@ -63,17 +65,45 @@
           <span class="hint">Ctrl+Enter ile çalıştır</span>
         </div>
         <div id="code"></div>
-        <div class="pane-head">
-          <span>Seri monitör</span>
+        <div class="pane-head tabs" role="tablist">
+          <span class="tablist">
+            <button type="button" role="tab" data-tab="serial" class="on">Seri monitör</button>
+            <button type="button" role="tab" data-tab="plot">Grafik</button>
+            <button type="button" role="tab" data-tab="pins">Pinler</button>
+          </span>
           <button type="button" id="serial-clear" class="link">Temizle</button>
         </div>
-        <pre id="serial" aria-live="off"></pre>
-        <form id="serial-form">
-          <input id="serial-input" type="text" placeholder="Karta gönder…" autocomplete="off" />
-          <button type="submit">Gönder</button>
-        </form>
+        <div class="panel">
+          <div class="view" data-view="serial">
+            <pre id="serial" aria-live="off"></pre>
+            <form id="serial-form">
+              <input id="serial-input" type="text" placeholder="Karta gönder…" autocomplete="off" />
+              <button type="submit">Gönder</button>
+            </form>
+          </div>
+          <div class="view" data-view="plot" hidden>
+            <canvas id="plot"></canvas>
+            <p id="plot-empty" class="empty">Seri çıktıdaki sayılar burada çizilir. Örnek: <code>Serial.println(deger);</code> ya da <code>print("isik:", x, "sicaklik:", y)</code></p>
+          </div>
+          <div class="view" data-view="pins" hidden>
+            <div id="pins"></div>
+          </div>
+        </div>
       </section>
     </div>
+    <dialog id="export-dialog">
+      <header>
+        <h2>Gerçek karta taşı</h2>
+        <button type="button" class="link" id="export-close" aria-label="Kapat">Kapat</button>
+      </header>
+      <pre id="export-text"></pre>
+      <footer>
+        <button type="button" id="export-code" class="primary"></button>
+        <button type="button" id="export-md" class="ghost">Bağlantı listesini indir (.md)</button>
+        <button type="button" id="export-copy" class="ghost">Kopyala</button>
+      </footer>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

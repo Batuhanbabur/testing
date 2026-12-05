@@ -185,16 +185,17 @@ while True:
       parts: [board(), breadboard(), ...ledParts('yellow'), at('pot', 'pot', 27 * P, 8 * P, { pos: 0.3 })],
       wires: [
         ...ledWires(),
-        wire('pot:W', 'esp:G14', YELLOW),
+        wire('pot:W', 'esp:G7', YELLOW),
         wire('pot:A', 'bb:tn.27', BLACK),
         wire('esp:3V3a', 'bb:tp.4', RED),
         wire('pot:B', 'bb:tp.28', RED),
       ],
     },
-    arduino: `// Potansiyometrenin orta ucu GPIO 14'te (ADC). Düğmeyi fareyle çevir.
+    arduino: `// Potansiyometrenin orta ucu GPIO 7'de (ADC1). Düğmeyi fareyle çevir.
 // ESP32'de analogRead 0-4095 arası değer verir (12 bit).
+// Sağ alttaki "Grafik" sekmesi değerleri çizer.
 
-const int POT = 14;
+const int POT = 7;
 const int LED = 4;
 
 void setup() {
@@ -214,11 +215,12 @@ void loop() {
   delay(200);
 }
 `,
-    micropython: `# Potansiyometrenin orta ucu GPIO 14'te (ADC). Düğmeyi fareyle çevir.
+    micropython: `# Potansiyometrenin orta ucu GPIO 7'de (ADC1). Düğmeyi fareyle çevir.
+# Sağ alttaki "Grafik" sekmesi değerleri çizer.
 from machine import Pin, ADC, PWM
 import time
 
-pot = ADC(Pin(14))
+pot = ADC(Pin(7))
 pot.atten(ADC.ATTN_11DB)
 led = PWM(Pin(4), freq=1000, duty_u16=0)
 

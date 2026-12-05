@@ -8,6 +8,8 @@ import {
 import { Iso, ex, ey, isTop, planeMatrix, proj, rotate, setTop, unproj } from '../circuit/iso';
 import { PARTS, depthOf, screenBounds } from '../circuit/library';
 import type { Live, PinDef } from '../circuit/parts';
+import { PIN_NOTES } from '../circuit/pins';
+import type { Solved } from '../circuit/solver';
 
 const NS = 'http://www.w3.org/2000/svg';
 const PIN_RADIUS = 5.5;
@@ -54,6 +56,9 @@ export class Editor {
   private redoStack: string[] = [];
   private wireColor = 0;
   private warned = new Set<string>();
+  private hovered: PinHit | null = null;
+  private solved: Solved | null = null;
+  private tipText = '';
 
   constructor(private svg: SVGSVGElement, private tooltip: HTMLElement) {
     svg.innerHTML = `
@@ -99,9 +104,28 @@ export class Editor {
   // ------------------------------------------------------------ data
   load(c: Circuit, recordUndo = false) {
     if (recordUndo) this.pushUndo();
-    this.circuit = cloneCircuit(c);
-    for (const p of this.circuit.parts) p.props = { ...PARTS[p.type]?.defaults, ...p.props };
-    this.circuit.parts = this.circuit.parts.filter((p) => PARTS[p.type]);
+    // Circuits also arrive from share links, so nothing in them is trusted:
+    // ids and colours end up inside SVG markup and must be plain tokens.
+    const raw = cloneCircuit(c);
+    const safeId = (v: unknown) => typeof v === 'string' && /^[\w-]{1,40}$/.test(v);
+    const num = (v: unknown) => (Number.isFinite(Number(v)) ? snap(Number(v)) : 0);
+    const parts: Part[] = [];
+    for (const p of Array.isArray(raw.parts) ? raw.parts : []) {
+      if (!p || !PARTS[p.type] || !safeId(p.id) || parts.some((q) => q.id === p.id)) continue;
+      const props: Record<string, any> = { ...PARTS[p.type].defaults };
+      for (const [k, v] of Object.entries(p.props ?? {}))
+        if (k in props && (typeof v === 'number' ? Number.isFinite(v) : typeof v === 'string' && /^[\w.-]{0,20}$/.test(v))) props[k] = v;
+      parts.push({ id: p.id, type: p.type, x: num(p.x), y: num(p.y), rot: ([0, 90, 180, 270].includes(p.rot) ? p.rot : 0) as Rot, props });
+    }
+    if (!parts.some((p) => p.type === 'esp32s3')) parts.unshift({ id: 'esp', type: 'esp32s3', x: 0, y: 0, rot: 0, props: {} });
+    const wires: Wire[] = [];
+    for (const w of Array.isArray(raw.wires) ? raw.wires : []) {
+      if (!w || !safeId(w.id) || !safeId(w.a?.part) || !safeId(w.b?.part)) continue;
+      if (typeof w.a.pin !== 'string' || typeof w.b.pin !== 'string') continue;
+      const color = typeof w.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(w.color) ? w.color : WIRE_COLORS[1];
+      wires.push({ id: w.id, a: { part: w.a.part, pin: w.a.pin }, b: { part: w.b.part, pin: w.b.pin }, color });
+    }
+    this.circuit = { parts, wires };
     this.selection = null;
     this.rebuild();
     this.changed(false);
@@ -437,6 +461,8 @@ export class Editor {
 
   /** Called every frame with the solved circuit. */
   updateLive(live: Live) {
+    this.solved = live.solved;
+    if (this.hovered) this.showTip();
     for (const part of this.circuit.parts) {
       const g = this.partEls.get(part.id);
       const def = PARTS[part.type];
@@ -484,6 +510,7 @@ export class Editor {
   }
 
   private hover(hit: PinHit | null, e?: PointerEvent) {
+    this.hovered = hit && e ? hit : null;
     if (!hit || !e) {
       this.hoverRing.setAttribute('visibility', 'hidden');
       this.tooltip.hidden = true;
@@ -497,7 +524,7 @@ export class Editor {
     this.svg.classList.add('on-pin');
     const r = this.svg.getBoundingClientRect();
     this.tooltip.hidden = false;
-    this.tooltip.textContent = `${hit.pin.name} · ${PARTS[hit.part.type].label}`;
+    this.showTip();
     this.tooltip.style.left = `${e.clientX - r.left + 14}px`;
     this.tooltip.style.top = `${e.clientY - r.top + 14}px`;
   }
@@ -508,6 +535,33 @@ export class Editor {
     if (!pos) return null;
     const r = this.svg.getBoundingClientRect();
     return { x: r.left + this.view.x + pos[0] * this.view.k, y: r.top + this.view.y + pos[1] * this.view.k };
+  }
+
+  /** Tooltip for the hovered pin: what it is, what to watch out for, and a live voltage reading. */
+  private showTip() {
+    const hit = this.hovered;
+    if (!hit) return;
+    const lines = [`${hit.pin.name} · ${PARTS[hit.part.type].label}`];
+    if (hit.part.type === 'esp32s3' && /^G\d+$/.test(hit.pin.id)) {
+      const note = PIN_NOTES[Number(hit.pin.id.slice(1))];
+      if (note) lines.push(`Dikkat: ${note.tag}`);
+    }
+    const s = this.solved;
+    if (s && this.part(hit.part.id)) {
+      if (s.floating(hit.part.id, hit.pin.id)) lines.push('Ölçüm: boşta (bir kaynağa bağlı değil)');
+      else {
+        const pwm = s.pwmAt(hit.part.id, hit.pin.id);
+        lines.push(
+          `Ölçüm: ${s.v(hit.part.id, hit.pin.id).toFixed(2)} V` +
+            (pwm ? ` ortalama · PWM ${pwm.freq} Hz, %${Math.round((pwm.duty / 65535) * 100)}` : ''),
+        );
+      }
+    }
+    const text = lines.join('\n');
+    if (text !== this.tipText) {
+      this.tipText = text;
+      this.tooltip.textContent = text;
+    }
   }
 
   // ------------------------------------------------------------ gestures

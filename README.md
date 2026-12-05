@@ -45,6 +45,15 @@ Cross-Origin-Embedder-Policy: require-corp
 - Boş alanı sürükleyerek kaydır, fare tekerleğiyle yakınlaş.
 - Devre ve kod tarayıcıda (localStorage) saklanır.
 
+## Hata ayıklama ve gerçek karta taşıma
+
+- **Pin uyarıları:** ESP32-S3'e özgü riskli pinlere (açılış pinleri 0, 3, 45, 46; USB hatları 19-20; bazı modüllerde belleğe bağlı 35-37; seri port 43-44) bir şey bağlayınca ya da kodda kullanınca sarı bir notla nedenini söyler. Wi-Fi açıkken çalışmayan ADC2 pinlerinden (11-20) analog okuma yapınca da uyarır.
+- **Ölçüm:** bir pinin üstüne gelince o noktadaki gerilimi (PWM varsa frekans ve doluluk oranını) gösterir. Bir parçayı seçince uçlarındaki gerilim, akım ve güç panelde canlı görünür.
+- **Pinler sekmesi:** kodun ve devrenin kullandığı GPIO'ları, modlarını ve anlık değerlerini listeler.
+- **Grafik sekmesi:** seri çıktıdaki sayıları çizer (`ad: değer` biçimi seriyi adlandırır).
+- **Dışa aktar:** kodu `.ino` / `main.py` olarak indirir; bağlantı tablosu, malzeme listesi, kurulacak kütüphaneler ve gerçek kartta dikkat edilecek noktaları (ör. HC-SR04 için gerilim bölücü) içeren bir Markdown dosyası üretir.
+- **Paylaş:** devreyi ve kodu adresin içine sıkıştırılmış olarak koyan bir bağlantı kopyalar; hiçbir şey sunucuya yüklenmez. Bağlantıyı açan kişinin önceki çalışması yedeklenir ve kod, Çalıştır'a basılana kadar çalışmaz.
+
 ## Parçalar
 
 | Grup | Parçalar |

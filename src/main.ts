@@ -2,13 +2,18 @@ import './styles.css';
 import { WIRE_COLORS, type Circuit } from './circuit/model';
 import { PALETTE, PARTS, screenBounds } from './circuit/library';
 import { fmtOhm, type Device, type Live } from './circuit/parts';
+import { readings } from './circuit/readings';
 import { solve } from './circuit/solver';
 import { EXAMPLES } from './examples';
+import { download, exportMarkdown } from './export';
+import { SHARE_PREFIX, decodeShare, encodeShare } from './share';
 import { Runner, type RunState } from './sim/runner';
 import type { Lang } from './sim/shared';
 import { Buzzers } from './ui/audio';
 import { CodeEditor } from './ui/code';
 import { Editor } from './ui/editor';
+import { pinTable } from './ui/pinmon';
+import { Plotter } from './ui/plotter';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const STORE = 'esp32s3-tezgah/v1';
@@ -85,9 +90,36 @@ function print(text: string, cls?: string) {
 function clearSerial() {
   serial.textContent = '';
   serialChars = 0;
+  plotter.clear();
 }
 
-runner.onSerial = (t) => print(t);
+// tabs under the code editor: serial text, plotted numbers, live pin table
+const plotter = new Plotter($<HTMLCanvasElement>('plot'), $('plot-empty'));
+let tab = 'serial';
+const tabButtons = [...document.querySelectorAll<HTMLButtonElement>('.tablist button')];
+for (const b of tabButtons)
+  b.addEventListener('click', () => {
+    tab = b.dataset.tab!;
+    for (const t of tabButtons) t.classList.toggle('on', t === b);
+    for (const v of document.querySelectorAll<HTMLElement>('.panel .view')) v.hidden = v.dataset.view !== tab;
+    $('serial-clear').hidden = tab === 'pins';
+    pinsHtml = '';
+  });
+let pinsHtml = '';
+
+let toastTimer = 0;
+function toast(text: string) {
+  const el = $('toast');
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => (el.hidden = true), 3200);
+}
+
+runner.onSerial = (t) => {
+  print(t);
+  plotter.feed(t);
+};
 runner.onError = (text, line) => {
   print(`\n${line ? `Satır ${line}: ` : ''}${text}\n`, 'err');
   code.markError(line ?? null);
@@ -242,6 +274,8 @@ function renderInspector() {
   if (part.type === 'resistor') el('small', { textContent: `Renk bantları ${fmtOhm(Number(part.props.ohms))} değerini gösterir.` });
   if (part.type === 'esp32s3') el('small', { textContent: 'ADC: GPIO 1-20 · I2C: SDA 8, SCL 9 · Kart üstü RGB LED: GPIO 48 · GPIO çıkışı 3.3 V' });
   if (def.hint && part.type !== 'esp32s3') el('small', { textContent: def.hint });
+  if (readings(part, lastSolved ?? solve(editor.circuit, editor.version, runner.gpio())).length) el('p', { className: 'readings', id: 'readings' });
+  readingsText = '';
   const row = el('div', { className: 'row' });
   if (def.rotatable !== false) {
     const rot = el('button', { type: 'button', textContent: 'Döndür (R)' }, row);
@@ -298,6 +332,9 @@ window.addEventListener('keydown', (e) => {
 });
 
 // ------------------------------------------------------------ simulation loop
+let lastSolved: ReturnType<typeof solve> | null = null;
+let readingsText = '';
+let slowTick = 0;
 const status = $('status');
 let statusKey = '';
 let last = performance.now();
@@ -316,8 +353,9 @@ function frame(now: number) {
   }
   runner.writeDevices(devices);
 
+  lastSolved = solved;
   warned.clear();
-  for (const w of solved.warnings) if (w.part) warned.add(w.part);
+  for (const w of solved.warnings) if (w.part && w.level !== 'info') warned.add(w.part);
   const live: Live = {
     solved,
     neo: runner.neo(),
@@ -329,12 +367,40 @@ function frame(now: number) {
   };
   editor.updateLive(live);
 
-  const texts = [...new Set(solved.warnings.map((w) => w.text))].slice(0, 4);
-  const key = `${runner.state}|${texts.join('|')}`;
+  plotter.draw();
+  // slower readouts: pin table and the selected part's measurements
+  if (now - slowTick > 140) {
+    slowTick = now;
+    if (tab === 'pins') {
+      const html = pinTable(gpio, solved);
+      if (html !== pinsHtml) $('pins').innerHTML = pinsHtml = html;
+    }
+    const sel = editor.selectedPart();
+    const box = document.getElementById('readings');
+    if (sel && box) {
+      const text = readings(sel, solved).join('\n');
+      if (text !== readingsText) {
+        readingsText = text;
+        box.textContent = '';
+        box.appendChild(Object.assign(document.createElement('b'), { textContent: 'Ölçüm' }));
+        box.appendChild(document.createTextNode(text));
+        box.style.whiteSpace = 'pre-line';
+      }
+    }
+  }
+
+  // faults first, then things worth knowing before building it for real
+  const seen = new Set<string>();
+  const chips = [...solved.warnings]
+    .sort((a, b) => Number(a.level === 'info') - Number(b.level === 'info'))
+    .filter((w) => !seen.has(w.text) && seen.add(w.text))
+    .slice(0, 4);
+  const key = `${runner.state}|${chips.map((w) => w.text).join('|')}`;
   if (key !== statusKey) {
     statusKey = key;
     status.textContent = '';
-    for (const t of texts) status.appendChild(Object.assign(document.createElement('div'), { className: 'chip warn', textContent: t }));
+    for (const w of chips)
+      status.appendChild(Object.assign(document.createElement('div'), { className: `chip ${w.level === 'info' ? 'info' : 'warn'}`, textContent: w.text }));
     const run = runner.state === 'running';
     status.appendChild(
       Object.assign(document.createElement('div'), {
@@ -346,6 +412,58 @@ function frame(now: number) {
   requestAnimationFrame(frame);
 }
 
+// ------------------------------------------------------------ share + export
+$('share').addEventListener('click', async () => {
+  state.code[state.lang] = code.get();
+  const data = await encodeShare({ circuit: editor.serialize(), code: state.code, lang: state.lang });
+  const url = `${location.origin}${location.pathname}${SHARE_PREFIX}${data}`;
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('Bağlantı kopyalandı. Açan kişi devreyi ve kodu aynen görür.');
+  } catch {
+    prompt('Bu bağlantıyı kopyala:', url);
+  }
+});
+
+const exportDialog = $<HTMLDialogElement>('export-dialog');
+let exportText = '';
+$('export').addEventListener('click', () => {
+  state.code[state.lang] = code.get();
+  exportText = exportMarkdown(editor.serialize(), editor.version, state.lang, state.code[state.lang]);
+  $('export-text').textContent = exportText;
+  $('export-code').textContent = state.lang === 'arduino' ? 'Kodu indir (.ino)' : 'Kodu indir (main.py)';
+  exportDialog.showModal();
+});
+$('export-close').addEventListener('click', () => exportDialog.close());
+$('export-code').addEventListener('click', () => download(state.lang === 'arduino' ? 'esp32s3_devre.ino' : 'main.py', state.code[state.lang]));
+$('export-md').addEventListener('click', () => download('esp32s3-devre.md', exportText));
+$('export-copy').addEventListener('click', async () => {
+  await navigator.clipboard.writeText(exportText);
+  toast('Kopyalandı');
+});
+
+/** Open a project from a share link, keeping a copy of whatever was here before. */
+async function openShared() {
+  if (!location.hash.startsWith(SHARE_PREFIX)) return;
+  const shared = await decodeShare(location.hash.slice(SHARE_PREFIX.length));
+  history.replaceState(null, '', location.pathname + location.search);
+  if (!shared) return toast('Paylaşım bağlantısı okunamadı.');
+  const previous = localStorage.getItem(STORE);
+  if (previous) localStorage.setItem(`${STORE}/onceki`, previous);
+  runner.stop();
+  state.code = shared.code;
+  state.example = '';
+  exportSelReset();
+  editor.load(shared.circuit);
+  editor.fit();
+  setLang(shared.lang);
+  toast('Paylaşılan devre açıldı. Kod, sen Çalıştır’a basana kadar çalışmaz.');
+}
+function exportSelReset() {
+  exampleSel.value = '';
+}
+window.addEventListener('hashchange', () => void openShared());
+
 // ------------------------------------------------------------ boot
 editor.load(state.circuit);
 setTopView(!!state.top);
@@ -355,5 +473,6 @@ renderInspector();
 requestAnimationFrame(() => {
   editor.fit();
   requestAnimationFrame(frame);
+  void openShared();
 });
 (window as any).__sim = { editor, runner, state, pins: (type: string) => PARTS[type].pins };

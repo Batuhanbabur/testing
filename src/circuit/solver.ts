@@ -10,6 +10,7 @@
 import { VDD } from '../sim/shared';
 import { toWorld, type Circuit, type Part } from './model';
 import { PARTS } from './library';
+import { PIN_NOTES, isAdc2 } from './pins';
 import type { El } from './parts';
 
 export interface GpioDrive {
@@ -18,11 +19,15 @@ export interface GpioDrive {
   freq: number; // PWM Hz, 0 = plain level
   duty: number; // 0..65535
   wasRead: boolean;
+  /** the program called analogRead / ADC.read on this pin */
+  analogRead?: boolean;
 }
 
 export interface Warning {
   part?: string;
   text: string;
+  /** 'info' = worth knowing before building it for real; default is a fault in the circuit */
+  level?: 'info';
 }
 
 export interface Pwm {
@@ -40,7 +45,9 @@ export interface Solved {
   /** PWM signal of a GPIO that shares a net with this pin, if any */
   pwmAt(part: string, pin: string): Pwm | null;
   anyPwm: Pwm | null;
-  gpio: { mv: number; floating: boolean }[];
+  gpio: { mv: number; floating: boolean; busy: boolean }[];
+  /** true when nothing drives this pin (it is not connected to a source, even through parts) */
+  floating(part: string, pin: string): boolean;
   warnings: Warning[];
   sameNet(a: [string, string], b: [string, string]): boolean;
   /** number of the GPIO wired to this pin, or -1 */
@@ -55,6 +62,8 @@ const LED_RD = 10;
 
 interface Topology {
   key: string;
+  /** nets that reach a real component (not just the board or a breadboard strip) */
+  busy: Set<number>;
   termIndex: Map<string, number>; // `${part}:${pin}` -> terminal
   parent: Int32Array;
 }
@@ -113,7 +122,15 @@ function buildTopology(c: Circuit, version: number): Topology {
     const rb = find(parent, b);
     if (ra !== rb) parent[rb] = ra;
   }
-  topoCache = { key, termIndex, parent };
+  const busy = new Set<number>();
+  for (const part of c.parts) {
+    if (part.type === 'esp32s3' || part.type === 'breadboard') continue;
+    for (const pin of PARTS[part.type]?.pins ?? []) {
+      const t = termIndex.get(`${part.id}:${pin.id}`);
+      if (t !== undefined) busy.add(find(parent, t));
+    }
+  }
+  topoCache = { key, termIndex, parent, busy };
   return topoCache;
 }
 
@@ -387,7 +404,18 @@ export function solve(c: Circuit, version: number, gpio: GpioDrive[] | null): So
         part: board.id,
         text: `GPIO ${num} okunuyor ama boşta (hiçbir yere bağlı değil). INPUT_PULLUP kullan ya da direnç bağla`,
       });
-    return { mv: Math.round(Math.max(0, Math.min(VDD, vNode(nd))) * 1000), floating };
+    const busy = !!board && topo.busy.has(root(board.id, `G${num}`));
+    const note = PIN_NOTES[num];
+    // the onboard LED pin only matters once something else is hung on it
+    if (note && board && (busy || (num !== 48 && d && (d.mode !== 0 || d.wasRead))))
+      warnings.push({ part: board.id, level: 'info', text: `GPIO ${num}: ${note.text}` });
+    if (d?.analogRead && isAdc2(num) && board)
+      warnings.push({
+        part: board.id,
+        level: 'info',
+        text: `GPIO ${num} ADC2'ye bağlı: Wi-Fi açıkken analog okuma çalışmaz. Wi-Fi kullanacaksan GPIO 1-10 arasından seç`,
+      });
+    return { mv: Math.round(Math.max(0, Math.min(VDD, vNode(nd))) * 1000), floating, busy };
   });
 
   return {
@@ -409,7 +437,28 @@ export function solve(c: Circuit, version: number, gpio: GpioDrive[] | null): So
     anyPwm,
     gpio: gpioOut,
     warnings,
+    floating(part, pin) {
+      const r = root(part, pin);
+      if (r < 0) return true;
+      if (r === gndRoot) return false;
+      const nd = nodeOf.get(r);
+      return nd === undefined || !driven[nd];
+    },
     gpioAt: (part, pin) => gpioByRoot.get(root(part, pin)) ?? -1,
     sameNet: (a, b) => root(a[0], a[1]) === root(b[0], b[1]) && root(a[0], a[1]) >= 0,
   };
+}
+
+/** Every electrical net as a list of [partId, pinId], for wiring tables. */
+export function nets(c: Circuit, version: number): [string, string][][] {
+  const { termIndex, parent } = buildTopology(c, version);
+  const groups = new Map<number, [string, string][]>();
+  for (const [key, t] of termIndex) {
+    const i = key.indexOf(':');
+    const r = find(parent, t);
+    let g = groups.get(r);
+    if (!g) groups.set(r, (g = []));
+    g.push([key.slice(0, i), key.slice(i + 1)]);
+  }
+  return [...groups.values()];
 }

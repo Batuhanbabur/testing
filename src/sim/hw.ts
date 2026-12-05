@@ -79,7 +79,7 @@ export class HW {
   read(pin: number) {
     this.check(pin);
     if (this.mode(pin) === MODE_OUTPUT) return this.level(pin);
-    Atomics.store(this.mem, pinCell(pin, F_WAS_READ), 1);
+    if (!Atomics.load(this.mem, pinCell(pin, F_WAS_READ))) Atomics.store(this.mem, pinCell(pin, F_WAS_READ), 1);
     return Atomics.load(this.mem, pinCell(pin, F_IN_DIG));
   }
 
@@ -87,7 +87,7 @@ export class HW {
     this.check(pin);
     if (pin < 1 || pin > 20)
       throw new HwError(`GPIO ${pin} analog okuyamaz. ESP32-S3'te ADC pinleri GPIO 1-20.`);
-    Atomics.store(this.mem, pinCell(pin, F_WAS_READ), 1);
+    Atomics.store(this.mem, pinCell(pin, F_WAS_READ), 2); // 2 = read as analog
     return Atomics.load(this.mem, pinCell(pin, F_IN_MV));
   }
 
